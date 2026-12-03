@@ -23,8 +23,14 @@ import {
   updateHitboxes,
 } from '../engine/TauriBridge';
 import { pickThemeDialogue } from '../engine/ThemeInteractions';
-import { DEFAULT_PET_ID, getPetById } from '../pets/petRegistry';
-import { PetThemeId } from '../pets/types';
+import {
+  DEFAULT_PET,
+  DEFAULT_PET_ID,
+  getCachedPetById,
+  getPetCatalogItem,
+  loadPetById,
+} from '../pets/petRegistry';
+import { PetDefinition, PetThemeId } from '../pets/types';
 import { QuickMenu, SpeechBubble } from './QuickMenu';
 
 const STORAGE_PET_KEY = 'deskpet.petId';
@@ -105,7 +111,27 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
   if (!machineRef.current) machineRef.current = new PetStateMachine();
   if (!soundRef.current) soundRef.current = new SoundSynth();
 
-  const pet = useMemo(() => getPetById(petId), [petId]);
+  const [pet, setPet] = useState<PetDefinition>(
+    () => getCachedPetById(petId) ?? DEFAULT_PET,
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const cached = getCachedPetById(petId);
+    if (cached) {
+      setPet(cached);
+      return;
+    }
+    void loadPetById(petId).then((loaded) => {
+      if (!cancelled) {
+        setPet(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [petId]);
+
   const metrics = useMemo(() => getWindowMetrics(scale), [scale]);
 
   const menuOpenRef = useRef(menuOpen);
@@ -235,8 +261,8 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
           const savedId = localStorage.getItem(STORAGE_PET_KEY);
           const mine = list.find((s) => s.slotId === 'main');
           if (savedId && mine && savedId !== mine.petId) {
-            const savedPet = getPetById(savedId);
-            void setSlotPet('main', savedPet.id, savedPet.theme);
+            const savedMeta = getPetCatalogItem(savedId);
+            void setSlotPet('main', savedMeta.id, savedMeta.theme);
             return;
           }
         } catch {

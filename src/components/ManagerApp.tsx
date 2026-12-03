@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderPetStaticPreview } from '../engine/Pixel25DRenderer';
 import {
   addOrClonePet,
@@ -10,31 +10,107 @@ import {
   triggerThemeInteraction,
 } from '../engine/TauriBridge';
 import { getThemeMeta, PET_THEMES, pickThemeDialogue } from '../engine/ThemeInteractions';
-import { getPetById, getPetsByTheme, getThemeCounts } from '../pets/petRegistry';
+import {
+  getCachedPetById,
+  getPetCatalogItem,
+  getThemeCounts,
+  loadPetById,
+  loadThemePets,
+  PET_CATALOG,
+  PetCatalogItem,
+} from '../pets/petRegistry';
 import { PetDefinition, PetThemeId } from '../pets/types';
 
-const PetPreviewCanvas: React.FC<{ pet: PetDefinition; size?: number }> = ({ pet, size = 64 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+const PetPreviewCanvas = memo<{ pet: PetDefinition | undefined; size?: number }>(
+  ({ pet, size = 64 }) => {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    renderPetStaticPreview(ctx, pet, size, size, Math.round(size * 0.78));
-  }, [pet, size]);
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas || !pet) return;
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      renderPetStaticPreview(ctx, pet, size, size, Math.round(size * 0.78));
+    }, [pet, size]);
+
+    if (!pet) {
+      return (
+        <div
+          className="manager-preview-placeholder"
+          style={{ width: `${size}px`, height: `${size}px` }}
+        />
+      );
+    }
+
+    return (
+      <canvas
+        ref={canvasRef}
+        className="pet-canvas manager-preview-canvas"
+        width={size}
+        height={size}
+      />
+    );
+  },
+);
+
+const PetCard = memo<{
+  item: PetCatalogItem;
+  loadedPet: PetDefinition | undefined;
+  activeCount: number;
+  activeSlotIndex: number;
+  rosterFull: boolean;
+  isBusy: boolean;
+  onAssign: (item: PetCatalogItem) => void;
+  onClone: (item: PetCatalogItem) => void;
+}>(({ item, loadedPet, activeCount, activeSlotIndex, rosterFull, isBusy, onAssign, onClone }) => {
+  const themeMeta = getThemeMeta(item.theme);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="pet-canvas manager-preview-canvas"
-      width={size}
-      height={size}
-    />
+    <article className="pet-card">
+      <div className="pet-card-top">
+        <PetPreviewCanvas pet={loadedPet} size={64} />
+        <div className="pet-card-meta">
+          <span
+            className="theme-badge"
+            style={{ borderColor: themeMeta.color, color: themeMeta.color }}
+          >
+            {themeMeta.shortName}
+          </span>
+          <h2 className="pet-card-name">{item.name}</h2>
+          <p className="pet-card-sub">{item.subtitle}</p>
+          {activeCount > 0 && <span className="active-tag">Đang chạy ×{activeCount}</span>}
+        </div>
+      </div>
+
+      {loadedPet?.activityNames && (
+        <div className="pet-card-activities">
+          Hoạt động tĩnh (5–7p): {loadedPet.activityNames.join(' • ')}
+        </div>
+      )}
+
+      <div className="pet-card-actions">
+        <button
+          type="button"
+          className="mgr-btn"
+          disabled={isBusy}
+          onClick={() => onAssign(item)}
+        >
+          Đổi vào Ô #{activeSlotIndex}
+        </button>
+        <button
+          type="button"
+          className="mgr-btn mgr-btn-secondary"
+          disabled={isBusy || rosterFull}
+          onClick={() => onClone(item)}
+        >
+          {activeCount > 0 ? 'Nhân bản' : '+ Thêm'}
+        </button>
+      </div>
+    </article>
   );
-};
+});
 
 export const ManagerApp: React.FC = () => {
   const [roster, setRoster] = useState<PetSlotState[]>([]);
@@ -42,37 +118,84 @@ export const ManagerApp: React.FC = () => {
   const [selectedTheme, setSelectedTheme] = useState<PetThemeId | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [loadedPets, setLoadedPets] = useState<Record<string, PetDefinition>>({});
 
-  useEffect(() => {
-    void getRoster().then((list) => {
-      setRoster(list);
-      if (list.length > 0 && !list.some((s) => s.slotId === activeSlotId)) {
-        setActiveSlotId(list[0].slotId);
+  const activeSlotRef = useRef(activeSlotId);
+  activeSlotRef.current = activeSlotId;
+  const rosterRef = useRef(roster);
+  rosterRef.current = roster;
+  const busyRef = useRef(false);
+
+  const registerLoaded = useCallback((pets: readonly PetDefinition[]) => {
+    setLoadedPets((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of pets) {
+        if (!next[p.id]) {
+          next[p.id] = p;
+          changed = true;
+        }
       }
+      return changed ? next : prev;
     });
+  }, []);
 
-    let unlisten: (() => void) | null = null;
-    void listenEvent<PetSlotState[]>('roster:updated', (list) => {
+  // Single mount subscription (fixes listener leak on activeSlotId change)
+  useEffect(() => {
+    let cancelled = false;
+
+    const syncRosterSlots = (list: PetSlotState[]) => {
+      if (cancelled) return;
       setRoster(list);
       setActiveSlotId((curr) =>
         list.some((s) => s.slotId === curr) ? curr : (list[0]?.slotId ?? 'main'),
       );
-    }).then((fn) => {
-      unlisten = fn;
+      void Promise.all(list.map((s) => loadPetById(s.petId))).then((defs) => {
+        if (!cancelled) registerLoaded(defs);
+      });
+    };
+
+    void getRoster().then(syncRosterSlots);
+
+    let unlisten: (() => void) | null = null;
+    void listenEvent<PetSlotState[]>('roster:updated', syncRosterSlots).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
 
     return () => {
+      cancelled = true;
       unlisten?.();
     };
-  }, [activeSlotId]);
+  }, [registerLoaded]);
+
+  // Lazy-load pets for the selected theme tab
+  useEffect(() => {
+    let cancelled = false;
+    void loadThemePets(selectedTheme).then((pets) => {
+      if (!cancelled) {
+        registerLoaded(pets);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTheme, registerLoaded]);
 
   const themeCounts = useMemo(() => getThemeCounts(), []);
 
-  const filteredPets = useMemo(() => {
-    const list = getPetsByTheme(selectedTheme);
+  const filteredItems = useMemo(() => {
+    const base =
+      selectedTheme === 'all'
+        ? PET_CATALOG
+        : PET_CATALOG.filter((item) => item.theme === selectedTheme);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
+    if (!q) return base;
+    return base.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.subtitle.toLowerCase().includes(q) ||
@@ -80,7 +203,6 @@ export const ManagerApp: React.FC = () => {
     );
   }, [selectedTheme, searchQuery]);
 
-  // Find same-theme pairs currently active on screen
   const sameThemeGroups = useMemo(() => {
     const byTheme = new Map<PetThemeId, PetSlotState[]>();
     for (const slot of roster) {
@@ -92,46 +214,78 @@ export const ManagerApp: React.FC = () => {
     return [...byTheme.entries()].filter(([, slots]) => slots.length >= 2);
   }, [roster]);
 
-  const flashStatus = (msg: string) => {
+  const flashStatus = useCallback((msg: string) => {
     setStatusBanner(msg);
     window.setTimeout(() => {
       setStatusBanner((curr) => (curr === msg ? null : curr));
-    }, 3200);
-  };
+    }, 3000);
+  }, []);
 
-  const handleAssignToSlot = async (pet: PetDefinition) => {
-    const targetSlot = roster.some((s) => s.slotId === activeSlotId)
-      ? activeSlotId
-      : (roster[0]?.slotId ?? 'main');
-    const updated = await setSlotPet(targetSlot, pet.id, pet.theme);
-    if (updated.length > 0) setRoster(updated);
-    flashStatus(`Đã đổi ${pet.name} vào ô #${roster.findIndex((s) => s.slotId === targetSlot) + 1 || 1}.`);
-  };
+  const handleAssignToSlot = useCallback(
+    async (item: PetCatalogItem) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setIsBusy(true);
+      try {
+        const currRoster = rosterRef.current;
+        const currSlot = activeSlotRef.current;
+        const targetSlot = currRoster.some((s) => s.slotId === currSlot)
+          ? currSlot
+          : (currRoster[0]?.slotId ?? 'main');
+        const updated = await setSlotPet(targetSlot, item.id, item.theme);
+        if (updated.length > 0) setRoster(updated);
+        const slotIdx = currRoster.findIndex((s) => s.slotId === targetSlot) + 1 || 1;
+        flashStatus(`Đã đổi ${item.name} vào ô #${slotIdx}.`);
+      } finally {
+        busyRef.current = false;
+        setIsBusy(false);
+      }
+    },
+    [flashStatus],
+  );
 
-  const handleAddOrClone = async (pet: PetDefinition) => {
-    if (roster.length >= 3) {
-      flashStatus('Đã đạt tối đa 3 linh vật trên màn hình.');
-      return;
-    }
-    try {
-      const updated = await addOrClonePet(pet.id, pet.theme);
-      if (updated.length > 0) setRoster(updated);
-      flashStatus(`Đã thêm ${pet.name} lên màn hình (${updated.length}/3).`);
-    } catch (err) {
-      flashStatus(String(err));
-    }
-  };
+  const handleAddOrClone = useCallback(
+    async (item: PetCatalogItem) => {
+      if (busyRef.current) return;
+      if (rosterRef.current.length >= 3) {
+        flashStatus('Đã đạt tối đa 3 linh vật trên màn hình.');
+        return;
+      }
+      busyRef.current = true;
+      setIsBusy(true);
+      try {
+        const updated = await addOrClonePet(item.id, item.theme);
+        if (updated.length > 0) setRoster(updated);
+        flashStatus(`Đã thêm ${item.name} lên màn hình (${updated.length}/3).`);
+      } catch (err) {
+        flashStatus(String(err));
+      } finally {
+        busyRef.current = false;
+        setIsBusy(false);
+      }
+    },
+    [flashStatus],
+  );
 
-  const handleRemoveSlot = async (slotId: string) => {
-    try {
-      const updated = await removePetSlot(slotId);
-      if (updated.length > 0) setRoster(updated);
-    } catch (err) {
-      flashStatus(String(err));
-    }
-  };
+  const handleRemoveSlot = useCallback(
+    async (slotId: string) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setIsBusy(true);
+      try {
+        const updated = await removePetSlot(slotId);
+        if (updated.length > 0) setRoster(updated);
+      } catch (err) {
+        flashStatus(String(err));
+      } finally {
+        busyRef.current = false;
+        setIsBusy(false);
+      }
+    },
+    [flashStatus],
+  );
 
-  const handleTriggerGroupInteraction = async () => {
+  const handleTriggerGroupInteraction = useCallback(async () => {
     if (sameThemeGroups.length === 0) return;
     const [themeId, slots] = sameThemeGroups[0];
     const dialogue = pickThemeDialogue(themeId);
@@ -145,7 +299,7 @@ export const ManagerApp: React.FC = () => {
       dialogue.particleColors,
     );
     flashStatus(`Đã kích hoạt tương tác chủ đề ${getThemeMeta(themeId).name}!`);
-  };
+  }, [sameThemeGroups, flashStatus]);
 
   const activeSlotIndex = Math.max(
     1,
@@ -190,8 +344,9 @@ export const ManagerApp: React.FC = () => {
             );
           }
 
-          const pet = getPetById(slot.petId);
-          const themeMeta = getThemeMeta(pet.theme);
+          const meta = getPetCatalogItem(slot.petId);
+          const def = loadedPets[slot.petId] ?? getCachedPetById(slot.petId);
+          const themeMeta = getThemeMeta(meta.theme);
           const isSelected = slot.slotId === activeSlotId;
 
           return (
@@ -200,7 +355,7 @@ export const ManagerApp: React.FC = () => {
               className={`roster-slot ${isSelected ? 'selected' : ''}`}
               onClick={() => setActiveSlotId(slot.slotId)}
             >
-              <PetPreviewCanvas pet={pet} size={52} />
+              <PetPreviewCanvas pet={def} size={52} />
               <div className="roster-slot-info">
                 <div className="roster-slot-top">
                   <span className="roster-slot-num">Ô #{idx + 1}</span>
@@ -211,14 +366,14 @@ export const ManagerApp: React.FC = () => {
                     {themeMeta.shortName}
                   </span>
                 </div>
-                <div className="roster-slot-name">{pet.name}</div>
+                <div className="roster-slot-name">{meta.name}</div>
                 <div className="roster-slot-actions" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     className="mgr-mini-btn"
-                    disabled={roster.length >= 3}
+                    disabled={isBusy || roster.length >= 3}
                     title="Nhân bản linh vật này"
-                    onClick={() => void handleAddOrClone(pet)}
+                    onClick={() => void handleAddOrClone(meta)}
                   >
                     Nhân bản
                   </button>
@@ -226,6 +381,7 @@ export const ManagerApp: React.FC = () => {
                     <button
                       type="button"
                       className="mgr-mini-btn danger"
+                      disabled={isBusy}
                       title="Gỡ khỏi màn hình"
                       onClick={() => void handleRemoveSlot(slot.slotId)}
                     >
@@ -271,53 +427,20 @@ export const ManagerApp: React.FC = () => {
       </section>
 
       <main className="manager-grid">
-        {filteredPets.map((pet) => {
-          const themeMeta = getThemeMeta(pet.theme);
-          const activeCount = roster.filter((s) => s.petId === pet.id).length;
-
+        {filteredItems.map((item) => {
+          const activeCount = roster.filter((s) => s.petId === item.id).length;
           return (
-            <article key={pet.id} className="pet-card">
-              <div className="pet-card-top">
-                <PetPreviewCanvas pet={pet} size={64} />
-                <div className="pet-card-meta">
-                  <span
-                    className="theme-badge"
-                    style={{ borderColor: themeMeta.color, color: themeMeta.color }}
-                  >
-                    {themeMeta.shortName}
-                  </span>
-                  <h2 className="pet-card-name">{pet.name}</h2>
-                  <p className="pet-card-sub">{pet.subtitle}</p>
-                  {activeCount > 0 && (
-                    <span className="active-tag">Đang chạy ×{activeCount}</span>
-                  )}
-                </div>
-              </div>
-
-              {pet.activityNames && (
-                <div className="pet-card-activities">
-                  Hoạt động tĩnh (5–7p): {pet.activityNames.join(' • ')}
-                </div>
-              )}
-
-              <div className="pet-card-actions">
-                <button
-                  type="button"
-                  className="mgr-btn"
-                  onClick={() => void handleAssignToSlot(pet)}
-                >
-                  Đổi vào Ô #{activeSlotIndex}
-                </button>
-                <button
-                  type="button"
-                  className="mgr-btn mgr-btn-secondary"
-                  disabled={roster.length >= 3}
-                  onClick={() => void handleAddOrClone(pet)}
-                >
-                  {activeCount > 0 ? 'Nhân bản' : '+ Thêm'}
-                </button>
-              </div>
-            </article>
+            <PetCard
+              key={item.id}
+              item={item}
+              loadedPet={loadedPets[item.id] ?? getCachedPetById(item.id)}
+              activeCount={activeCount}
+              activeSlotIndex={activeSlotIndex}
+              rosterFull={roster.length >= 3}
+              isBusy={isBusy}
+              onAssign={handleAssignToSlot}
+              onClone={handleAddOrClone}
+            />
           );
         })}
       </main>

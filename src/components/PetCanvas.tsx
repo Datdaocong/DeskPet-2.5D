@@ -9,7 +9,6 @@ import {
   hideToTray,
   HitRect,
   listenEvent,
-  quitApp,
   setDragging,
   setWindowBounds,
   updateHitboxes,
@@ -33,7 +32,7 @@ function clampScale(val: number): number {
 
 function getWindowMetrics(scale: number) {
   const petSize = Math.round(BASE_PET_PX * scale);
-  const width = Math.max(220, petSize + 64);
+  const width = Math.max(264, petSize + 64);
   const height = petSize + TOP_UI_SPACE + FOOT_MARGIN_BOTTOM;
   const footX = Math.round(width * 0.5);
   const footY = height - FOOT_MARGIN_BOTTOM;
@@ -516,13 +515,13 @@ export const PetCanvas: React.FC = () => {
       <QuickMenu
         open={menuOpen}
         bottomPx={uiBottomPx}
-        currentPetId={pet.id}
         scale={scale}
         muted={muted}
+        canClone={false}
+        isPrimarySlot={true}
         menuRef={menuRef}
-        onSelectPet={(id) => {
-          soundRef.current?.play('switch');
-          setPetId(id);
+        onOpenManager={() => {
+          machineRef.current?.showSpeech('Kho Linh Vật sẽ mở ở bản cập nhật kế tiếp!', 2.4);
           scheduleMenuAutoHide();
         }}
         onZoomDelta={(d) => {
@@ -533,16 +532,16 @@ export const PetCanvas: React.FC = () => {
           machineRef.current!.triggerMischief(pet, physicsRef.current!, soundRef.current!);
           scheduleMenuAutoHide();
         }}
+        onClonePet={() => {
+          scheduleMenuAutoHide();
+        }}
         onToggleMute={() => {
           setMuted((m) => !m);
           scheduleMenuAutoHide();
         }}
-        onHideToTray={() => {
+        onHideOrClose={() => {
           setMenuOpen(false);
           void hideToTray();
-        }}
-        onQuit={() => {
-          void quitApp();
         }}
         onMouseEnterMenu={() => {
           hoveringMenuRef.current = true;

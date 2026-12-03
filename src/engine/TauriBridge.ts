@@ -32,7 +32,13 @@ export interface PetSlotState {
   themeId: string;
   centerX: number;
   footY: number;
+  scale: number;
   visible: boolean;
+}
+
+export interface SlotScalePayload {
+  slotId: string;
+  scale: number;
 }
 
 export interface ThemeInteractPayload {
@@ -110,6 +116,7 @@ export async function getRoster(): Promise<PetSlotState[]> {
         themeId: 'classic',
         centerX: 600,
         footY: 500,
+        scale: 1,
         visible: true,
       },
     ];
@@ -124,6 +131,19 @@ export async function setSlotPet(
 ): Promise<PetSlotState[]> {
   if (!isTauriRuntime()) return [];
   return invoke<PetSlotState[]>('set_slot_pet', { slotId, petId, themeId });
+}
+
+export async function setSlotScale(
+  slotId: string,
+  scale: number,
+): Promise<PetSlotState[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PetSlotState[]>('set_slot_scale', { slotId, scale });
+}
+
+export async function setGlobalMute(muted: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('set_global_mute', { muted });
 }
 
 export async function addOrClonePet(

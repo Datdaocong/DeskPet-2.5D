@@ -6,7 +6,9 @@ import {
   listenEvent,
   PetSlotState,
   removePetSlot,
+  setGlobalMute,
   setSlotPet,
+  setSlotScale,
   triggerThemeInteraction,
 } from '../engine/TauriBridge';
 import { getThemeMeta, PET_THEMES, pickThemeDialogue } from '../engine/ThemeInteractions';
@@ -20,6 +22,22 @@ import {
   PetCatalogItem,
 } from '../pets/petRegistry';
 import { PetDefinition, PetThemeId } from '../pets/types';
+
+const STORAGE_MUTE_KEY = 'deskpet.muted';
+const STORAGE_UI_ZOOM_KEY = 'deskpet.manager.uiZoom';
+
+const MIN_UI_ZOOM = 0.85;
+const MAX_UI_ZOOM = 1.25;
+const MIN_PET_SCALE = 0.5;
+const MAX_PET_SCALE = 2.5;
+
+function clampUiZoom(v: number): number {
+  return Math.max(MIN_UI_ZOOM, Math.min(MAX_UI_ZOOM, Math.round(v * 20) / 20));
+}
+
+function clampPetScale(v: number): number {
+  return Math.max(MIN_PET_SCALE, Math.min(MAX_PET_SCALE, Math.round(v * 100) / 100));
+}
 
 const PetPreviewCanvas = memo<{ pet: PetDefinition | undefined; size?: number }>(
   ({ pet, size = 64 }) => {
@@ -80,13 +98,13 @@ const PetCard = memo<{
           </span>
           <h2 className="pet-card-name">{item.name}</h2>
           <p className="pet-card-sub">{item.subtitle}</p>
-          {activeCount > 0 && <span className="active-tag">Đang chạy ×{activeCount}</span>}
+          {activeCount > 0 && <span className="active-tag">Đang xuất hiện ×{activeCount}</span>}
         </div>
       </div>
 
       {loadedPet?.activityNames && (
         <div className="pet-card-activities">
-          Hoạt động tĩnh (5–7p): {loadedPet.activityNames.join(' • ')}
+          Nhịp tĩnh (5–7p): {loadedPet.activityNames.join(' · ')}
         </div>
       )}
 
@@ -121,6 +139,23 @@ export const ManagerApp: React.FC = () => {
   const [isBusy, setIsBusy] = useState(false);
   const [loadedPets, setLoadedPets] = useState<Record<string, PetDefinition>>({});
 
+  const [muted, setMuted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_MUTE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [uiZoom, setUiZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_UI_ZOOM_KEY));
+      return Number.isFinite(saved) && saved >= MIN_UI_ZOOM && saved <= MAX_UI_ZOOM ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+
   const activeSlotRef = useRef(activeSlotId);
   activeSlotRef.current = activeSlotId;
   const rosterRef = useRef(roster);
@@ -141,7 +176,45 @@ export const ManagerApp: React.FC = () => {
     });
   }, []);
 
-  // Single mount subscription (fixes listener leak on activeSlotId change)
+  // Persist UI zoom & bind Ctrl +/-/0 and Ctrl + Wheel
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_UI_ZOOM_KEY, String(uiZoom));
+    } catch {
+      // ignore
+    }
+  }, [uiZoom]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey) return;
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        setUiZoom((z) => clampUiZoom(z + 0.05));
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setUiZoom((z) => clampUiZoom(z - 0.05));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setUiZoom(1);
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setUiZoom((z) => clampUiZoom(z + (e.deltaY < 0 ? 0.05 : -0.05)));
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', onWheel);
+    };
+  }, []);
+
+  // Single mount subscription for roster & global mute sync
   useEffect(() => {
     let cancelled = false;
 
@@ -158,22 +231,25 @@ export const ManagerApp: React.FC = () => {
 
     void getRoster().then(syncRosterSlots);
 
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
     void listenEvent<PetSlotState[]>('roster:updated', syncRosterSlots).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
+      if (cancelled) fn();
+      else unlisteners.push(fn);
+    });
+    void listenEvent<boolean>('settings:mute', (nextMuted) => {
+      if (!cancelled) setMuted(nextMuted);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisteners.push(fn);
     });
 
     return () => {
       cancelled = true;
-      unlisten?.();
+      unlisteners.forEach((fn) => fn());
     };
   }, [registerLoaded]);
 
-  // Lazy-load pets for the selected theme tab
+  // Lazy-load pets for selected theme
   useEffect(() => {
     let cancelled = false;
     void loadThemePets(selectedTheme).then((pets) => {
@@ -219,6 +295,27 @@ export const ManagerApp: React.FC = () => {
     window.setTimeout(() => {
       setStatusBanner((curr) => (curr === msg ? null : curr));
     }, 3000);
+  }, []);
+
+  const handleToggleGlobalMute = useCallback(async () => {
+    const next = !muted;
+    setMuted(next);
+    try {
+      localStorage.setItem(STORAGE_MUTE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+    await setGlobalMute(next);
+    flashStatus(next ? 'Đã tắt âm thanh hiệu ứng 8-bit.' : 'Đã bật âm thanh hiệu ứng 8-bit.');
+  }, [muted, flashStatus]);
+
+  const handleSlotScaleChange = useCallback(async (slotId: string, nextScale: number) => {
+    const clamped = clampPetScale(nextScale);
+    setRoster((prev) =>
+      prev.map((s) => (s.slotId === slotId ? { ...s, scale: clamped } : s)),
+    );
+    const updated = await setSlotScale(slotId, clamped);
+    if (updated.length > 0) setRoster(updated);
   }, []);
 
   const handleAssignToSlot = useCallback(
@@ -307,143 +404,251 @@ export const ManagerApp: React.FC = () => {
   );
 
   return (
-    <div className="manager-root">
-      <header className="manager-header">
-        <div>
-          <h1 className="manager-title">Kho Linh Vật DeskPet 2.5D</h1>
-          <p className="manager-subtitle">
-            38 linh vật thuộc 7 chủ đề + Bộ gốc • Tối đa 3 linh vật cùng lúc (hỗ trợ nhân bản)
-          </p>
-        </div>
+    <div className="manager-viewport">
+      <div className="manager-root" style={{ zoom: uiZoom }}>
+        <header className="manager-header">
+          <div className="manager-brand">
+            <div className="manager-brand-badge">2.5D</div>
+            <div>
+              <h1 className="manager-title">Kho Linh Vật DeskPet</h1>
+              <p className="manager-subtitle">
+                38 linh vật 7 chủ đề • Tối đa 3 linh vật cùng lúc trên màn hình
+              </p>
+            </div>
+          </div>
 
-        <div className="manager-header-actions">
-          <span className="roster-pill">{roster.length} / 3 trên màn hình</span>
-          {sameThemeGroups.length > 0 && (
+          <div className="manager-header-actions">
+            <div className="ui-zoom-pill" title="Thu phóng giao diện (Ctrl + +/-/0)">
+              <button
+                type="button"
+                className="ui-zoom-btn"
+                aria-label="Thu nhỏ giao diện"
+                onClick={() => setUiZoom((z) => clampUiZoom(z - 0.05))}
+              >
+                -
+              </button>
+              <button
+                type="button"
+                className="ui-zoom-readout"
+                title="Bấm để đặt lại 100%"
+                onClick={() => setUiZoom(1)}
+              >
+                {Math.round(uiZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="ui-zoom-btn"
+                aria-label="Phóng to giao diện"
+                onClick={() => setUiZoom((z) => clampUiZoom(z + 0.05))}
+              >
+                +
+              </button>
+            </div>
+
             <button
               type="button"
-              className="mgr-btn mgr-btn-accent"
-              onClick={() => void handleTriggerGroupInteraction()}
+              className={`mgr-sound-btn ${muted ? 'muted' : ''}`}
+              title={muted ? 'Bật âm thanh 8-bit' : 'Tắt âm thanh 8-bit'}
+              onClick={() => void handleToggleGlobalMute()}
             >
-              Tương tác cùng chủ đề ({getThemeMeta(sameThemeGroups[0][0]).shortName})
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                {muted ? (
+                  <>
+                    <line x1="23" y1="9" x2="17" y2="15" />
+                    <line x1="17" y1="9" x2="23" y2="15" />
+                  </>
+                ) : (
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                )}
+              </svg>
+              <span>{muted ? 'Âm: Tắt' : 'Âm: Bật'}</span>
             </button>
-          )}
+
+            <span className="roster-pill">{roster.length} / 3 ô</span>
+
+            {sameThemeGroups.length > 0 && (
+              <button
+                type="button"
+                className="mgr-btn mgr-btn-accent"
+                onClick={() => void handleTriggerGroupInteraction()}
+              >
+                Tương tác ({getThemeMeta(sameThemeGroups[0][0]).shortName})
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="manager-tips">
+          <span>Mẹo nhanh:</span> Kéo thả linh vật tự do • Lăn chuột để thu phóng • Chuột phải hoặc rê 0.5s để mở thanh nhanh • <code>Ctrl + / -</code> thu phóng App
         </div>
-      </header>
 
-      {statusBanner && <div className="manager-toast">{statusBanner}</div>}
+        {statusBanner && <div className="manager-toast">{statusBanner}</div>}
 
-      <section className="roster-bar">
-        {[0, 1, 2].map((idx) => {
-          const slot = roster[idx];
-          if (!slot) {
+        <section className="roster-bar">
+          {[0, 1, 2].map((idx) => {
+            const slot = roster[idx];
+            if (!slot) {
+              return (
+                <div key={`empty-${idx}`} className="roster-slot empty">
+                  <div className="roster-slot-num">Ô #{idx + 1}</div>
+                  <div className="roster-empty-hint">
+                    Trống — bấm &ldquo;+ Thêm&rdquo; ở danh sách bên dưới
+                  </div>
+                </div>
+              );
+            }
+
+            const meta = getPetCatalogItem(slot.petId);
+            const def = loadedPets[slot.petId] ?? getCachedPetById(slot.petId);
+            const themeMeta = getThemeMeta(meta.theme);
+            const isSelected = slot.slotId === activeSlotId;
+            const slotScale = slot.scale ?? 1;
+
             return (
-              <div key={`empty-${idx}`} className="roster-slot empty">
-                <div className="roster-slot-num">Ô #{idx + 1}</div>
-                <div className="roster-empty-hint">Trống — bấm &ldquo;+ Thêm&rdquo; ở bên dưới</div>
+              <div
+                key={slot.slotId}
+                className={`roster-slot ${isSelected ? 'selected' : ''}`}
+                onClick={() => setActiveSlotId(slot.slotId)}
+              >
+                <PetPreviewCanvas pet={def} size={52} />
+                <div className="roster-slot-info">
+                  <div className="roster-slot-top">
+                    <span className="roster-slot-num">
+                      Ô #{idx + 1} {isSelected ? '• Đang chọn' : ''}
+                    </span>
+                    <span
+                      className="theme-badge"
+                      style={{ borderColor: themeMeta.color, color: themeMeta.color }}
+                    >
+                      {themeMeta.shortName}
+                    </span>
+                  </div>
+                  <div className="roster-slot-name">{meta.name}</div>
+
+                  <div className="roster-slot-controls" onClick={(e) => e.stopPropagation()}>
+                    <div className="slot-scale-stepper" title="Thu phóng linh vật này (0.5x – 2.5x)">
+                      <button
+                        type="button"
+                        className="mgr-mini-btn"
+                        disabled={slotScale <= MIN_PET_SCALE}
+                        onClick={() => void handleSlotScaleChange(slot.slotId, slotScale - 0.25)}
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        className="slot-scale-val"
+                        title="Đặt lại 1.0x"
+                        onClick={() => void handleSlotScaleChange(slot.slotId, 1)}
+                      >
+                        {slotScale.toFixed(1)}x
+                      </button>
+                      <button
+                        type="button"
+                        className="mgr-mini-btn"
+                        disabled={slotScale >= MAX_PET_SCALE}
+                        onClick={() => void handleSlotScaleChange(slot.slotId, slotScale + 0.25)}
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <div className="roster-slot-actions">
+                      <button
+                        type="button"
+                        className="mgr-mini-btn"
+                        disabled={isBusy || roster.length >= 3}
+                        title="Nhân bản linh vật này"
+                        onClick={() => void handleAddOrClone(meta)}
+                      >
+                        Nhân bản
+                      </button>
+                      {roster.length > 1 && (
+                        <button
+                          type="button"
+                          className="mgr-mini-btn danger"
+                          disabled={isBusy}
+                          title="Gỡ khỏi màn hình"
+                          onClick={() => void handleRemoveSlot(slot.slotId)}
+                        >
+                          Gỡ
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
             );
-          }
+          })}
+        </section>
 
-          const meta = getPetCatalogItem(slot.petId);
-          const def = loadedPets[slot.petId] ?? getCachedPetById(slot.petId);
-          const themeMeta = getThemeMeta(meta.theme);
-          const isSelected = slot.slotId === activeSlotId;
-
-          return (
-            <div
-              key={slot.slotId}
-              className={`roster-slot ${isSelected ? 'selected' : ''}`}
-              onClick={() => setActiveSlotId(slot.slotId)}
-            >
-              <PetPreviewCanvas pet={def} size={52} />
-              <div className="roster-slot-info">
-                <div className="roster-slot-top">
-                  <span className="roster-slot-num">Ô #{idx + 1}</span>
-                  <span
-                    className="theme-badge"
-                    style={{ borderColor: themeMeta.color, color: themeMeta.color }}
-                  >
-                    {themeMeta.shortName}
-                  </span>
-                </div>
-                <div className="roster-slot-name">{meta.name}</div>
-                <div className="roster-slot-actions" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="mgr-mini-btn"
-                    disabled={isBusy || roster.length >= 3}
-                    title="Nhân bản linh vật này"
-                    onClick={() => void handleAddOrClone(meta)}
-                  >
-                    Nhân bản
-                  </button>
-                  {roster.length > 1 && (
-                    <button
-                      type="button"
-                      className="mgr-mini-btn danger"
-                      disabled={isBusy}
-                      title="Gỡ khỏi màn hình"
-                      onClick={() => void handleRemoveSlot(slot.slotId)}
-                    >
-                      Gỡ
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </section>
-
-      <section className="manager-filters">
-        <div className="theme-tabs">
-          <button
-            type="button"
-            className={`theme-tab ${selectedTheme === 'all' ? 'active' : ''}`}
-            onClick={() => setSelectedTheme('all')}
-          >
-            Tất cả ({themeCounts.all})
-          </button>
-          {PET_THEMES.map((t) => (
+        <section className="manager-filters">
+          <div className="theme-tabs">
             <button
-              key={t.id}
               type="button"
-              className={`theme-tab ${selectedTheme === t.id ? 'active' : ''}`}
-              onClick={() => setSelectedTheme(t.id)}
+              className={`theme-tab ${selectedTheme === 'all' ? 'active' : ''}`}
+              onClick={() => setSelectedTheme('all')}
             >
-              <span className="theme-dot" style={{ backgroundColor: t.color }} />
-              {t.shortName} ({themeCounts[t.id]})
+              Tất cả ({themeCounts.all})
             </button>
-          ))}
-        </div>
+            {PET_THEMES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`theme-tab ${selectedTheme === t.id ? 'active' : ''}`}
+                onClick={() => setSelectedTheme(t.id)}
+              >
+                <span className="theme-dot" style={{ backgroundColor: t.color }} />
+                {t.shortName} ({themeCounts[t.id]})
+              </button>
+            ))}
+          </div>
 
-        <input
-          type="search"
-          className="manager-search"
-          placeholder="Tìm theo tên hoặc chủ đề..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-      </section>
+          <input
+            type="search"
+            className="manager-search"
+            placeholder="Tìm theo tên hoặc chủ đề..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </section>
 
-      <main className="manager-grid">
-        {filteredItems.map((item) => {
-          const activeCount = roster.filter((s) => s.petId === item.id).length;
-          return (
-            <PetCard
-              key={item.id}
-              item={item}
-              loadedPet={loadedPets[item.id] ?? getCachedPetById(item.id)}
-              activeCount={activeCount}
-              activeSlotIndex={activeSlotIndex}
-              rosterFull={roster.length >= 3}
-              isBusy={isBusy}
-              onAssign={handleAssignToSlot}
-              onClone={handleAddOrClone}
-            />
-          );
-        })}
-      </main>
+        {filteredItems.length === 0 ? (
+          <div className="manager-empty-state">
+            <p>Không tìm thấy linh vật phù hợp với &ldquo;{searchQuery}&rdquo;.</p>
+            <button
+              type="button"
+              className="mgr-btn mgr-btn-secondary"
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedTheme('all');
+              }}
+            >
+              Xem tất cả 38 linh vật
+            </button>
+          </div>
+        ) : (
+          <main className="manager-grid">
+            {filteredItems.map((item) => {
+              const activeCount = roster.filter((s) => s.petId === item.id).length;
+              return (
+                <PetCard
+                  key={item.id}
+                  item={item}
+                  loadedPet={loadedPets[item.id] ?? getCachedPetById(item.id)}
+                  activeCount={activeCount}
+                  activeSlotIndex={activeSlotIndex}
+                  rosterFull={roster.length >= 3}
+                  isBusy={isBusy}
+                  onAssign={handleAssignToSlot}
+                  onClone={handleAddOrClone}
+                />
+              );
+            })}
+          </main>
+        )}
+      </div>
     </div>
   );
 };

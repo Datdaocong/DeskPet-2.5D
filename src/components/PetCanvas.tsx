@@ -17,7 +17,9 @@ import {
   reportPetPosition,
   setDragging,
   setSlotPet,
+  setSlotScale,
   setWindowBounds,
+  SlotScalePayload,
   ThemeInteractPayload,
   triggerThemeInteraction,
   updateHitboxes,
@@ -48,7 +50,7 @@ function clampScale(val: number): number {
 
 function getWindowMetrics(scale: number) {
   const petSize = Math.round(BASE_PET_PX * scale);
-  const width = Math.max(264, petSize + 64);
+  const width = Math.max(232, petSize + 64);
   const height = petSize + TOP_UI_SPACE + FOOT_MARGIN_BOTTOM;
   const footX = Math.round(width * 0.5);
   const footY = height - FOOT_MARGIN_BOTTOM;
@@ -263,11 +265,13 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
           if (savedId && mine && savedId !== mine.petId) {
             const savedMeta = getPetCatalogItem(savedId);
             void setSlotPet('main', savedMeta.id, savedMeta.theme);
-            return;
           }
         } catch {
           // ignore
         }
+      }
+      if (Math.abs(scale - 1) > 0.01) {
+        void setSlotScale(slotId, scale);
       }
       applyRoster(list);
     });
@@ -424,6 +428,16 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
       if (slotId === 'main') {
         void getRoster().then((list) => triggerSameThemePair(list));
       }
+    }).then((fn) => unlisteners.push(fn));
+
+    void listenEvent<SlotScalePayload>('pet:set-scale', (payload) => {
+      if (payload.slotId === slotId) {
+        setScale(clampScale(payload.scale));
+      }
+    }).then((fn) => unlisteners.push(fn));
+
+    void listenEvent<boolean>('settings:mute', (nextMuted) => {
+      setMuted(nextMuted);
     }).then((fn) => unlisteners.push(fn));
 
     void listenEvent<ThemeInteractPayload>('pet:theme-interact', (payload) => {
@@ -673,7 +687,11 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
   const handlePetWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.15 : -0.15;
-    setScale((prev) => clampScale(prev + delta));
+    setScale((prev) => {
+      const next = clampScale(prev + delta);
+      void setSlotScale(slotId, next);
+      return next;
+    });
   };
 
   const handlePetMouseEnter = () => {
@@ -739,7 +757,6 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
         open={menuOpen}
         bottomPx={uiBottomPx}
         scale={scale}
-        muted={muted}
         canClone={roster.length < 3}
         isPrimarySlot={slotId === 'main'}
         menuRef={menuRef}
@@ -748,7 +765,11 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
           void openManagerWindow();
         }}
         onZoomDelta={(d) => {
-          setScale((prev) => clampScale(prev + d));
+          setScale((prev) => {
+            const next = clampScale(prev + d);
+            void setSlotScale(slotId, next);
+            return next;
+          });
           scheduleMenuAutoHide();
         }}
         onTriggerAction={() => {
@@ -757,10 +778,6 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
         }}
         onClonePet={() => {
           void handleCloneClick();
-        }}
-        onToggleMute={() => {
-          setMuted((m) => !m);
-          scheduleMenuAutoHide();
         }}
         onHideOrClose={() => {
           setMenuOpen(false);

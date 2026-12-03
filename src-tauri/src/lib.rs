@@ -52,7 +52,15 @@ pub struct PetSlotState {
     pub theme_id: String,
     pub center_x: f64,
     pub foot_y: f64,
+    pub scale: f64,
     pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotScalePayload {
+    pub slot_id: String,
+    pub scale: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +119,7 @@ impl Default for AppState {
             theme_id: "classic".to_string(),
             center_x: 1000.0,
             foot_y: 900.0,
+            scale: 1.0,
             visible: true,
         }];
 
@@ -520,6 +529,7 @@ async fn add_or_clone_pet(
             theme_id,
             center_x: 900.0 - (offset_idx as f64) * 145.0,
             foot_y: 900.0,
+            scale: 1.0,
             visible: true,
         });
     }
@@ -577,6 +587,38 @@ async fn remove_pet_slot(
 
     emit_roster_updated(&app, &state);
     Ok(state.roster.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn set_slot_scale(
+    slot_id: String,
+    scale: f64,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PetSlotState>, String> {
+    let clamped = (scale.clamp(0.5, 2.5) * 100.0).round() / 100.0;
+    let updated = {
+        let mut guard = state.roster.lock().map_err(|e| e.to_string())?;
+        if let Some(slot) = guard.iter_mut().find(|s| s.slot_id == slot_id) {
+            slot.scale = clamped;
+        }
+        guard.clone()
+    };
+
+    let _ = app.emit(
+        "pet:set-scale",
+        SlotScalePayload {
+            slot_id,
+            scale: clamped,
+        },
+    );
+    emit_roster_updated(&app, &state);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn set_global_mute(muted: bool, app: AppHandle) -> Result<(), String> {
+    app.emit("settings:mute", muted).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -801,6 +843,8 @@ pub fn run() {
             set_window_bounds,
             get_roster,
             set_slot_pet,
+            set_slot_scale,
+            set_global_mute,
             add_or_clone_pet,
             remove_pet_slot,
             open_manager_window,

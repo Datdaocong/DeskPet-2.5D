@@ -119,6 +119,24 @@ export async function getRoster(): Promise<PetSlotState[]> {
         scale: 1,
         visible: true,
       },
+      {
+        slotId: 'pet-1',
+        petId: 'kuroneko',
+        themeId: 'classic',
+        centerX: 760,
+        footY: 500,
+        scale: 1,
+        visible: true,
+      },
+      {
+        slotId: 'pet-2',
+        petId: 'shiba-inu',
+        themeId: 'animals',
+        centerX: 920,
+        footY: 500,
+        scale: 1.25,
+        visible: true,
+      },
     ];
   }
   return invoke<PetSlotState[]>('get_roster');

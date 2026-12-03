@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 const MAX_PETS: usize = 3;
@@ -72,6 +73,9 @@ struct WindowClickState {
     is_dragging: bool,
     is_visible: bool,
     last_ignore_cursor: bool,
+    win_x_phys: i32,
+    win_y_phys: i32,
+    scale_factor: f64,
 }
 
 impl Default for WindowClickState {
@@ -81,6 +85,9 @@ impl Default for WindowClickState {
             is_dragging: false,
             is_visible: true,
             last_ignore_cursor: true,
+            win_x_phys: 0,
+            win_y_phys: 0,
+            scale_factor: 1.0,
         }
     }
 }
@@ -88,6 +95,9 @@ impl Default for WindowClickState {
 pub struct AppState {
     click_states: Mutex<HashMap<String, WindowClickState>>,
     roster: Mutex<Vec<PetSlotState>>,
+    state_version: AtomicU64,
+    is_spawning: AtomicBool,
+    allow_exit: AtomicBool,
 }
 
 impl Default for AppState {
@@ -107,7 +117,24 @@ impl Default for AppState {
         Self {
             click_states: Mutex::new(click_states),
             roster: Mutex::new(initial_roster),
+            state_version: AtomicU64::new(1),
+            is_spawning: AtomicBool::new(false),
+            allow_exit: AtomicBool::new(false),
         }
+    }
+}
+
+impl AppState {
+    #[inline]
+    fn bump_version(&self) {
+        self.state_version.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct SpawnGuard<'a>(&'a AtomicBool);
+impl<'a> Drop for SpawnGuard<'a> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -235,7 +262,17 @@ fn emit_roster_updated(app: &AppHandle, state: &Arc<AppState>) {
     }
 }
 
-fn position_pet_window_corner(win: &WebviewWindow, offset_idx: usize) {
+fn sync_window_pos_cache(state: &Arc<AppState>, label: &str, px: i32, py: i32, sf: f64) {
+    if let Ok(mut map) = state.click_states.lock() {
+        let entry = map.entry(label.to_string()).or_default();
+        entry.win_x_phys = px;
+        entry.win_y_phys = py;
+        entry.scale_factor = sf;
+    }
+    state.bump_version();
+}
+
+fn position_pet_window_corner(win: &WebviewWindow, offset_idx: usize, state: &Arc<AppState>) {
     let sf = win.scale_factor().unwrap_or(1.0);
     let work = win32::work_area_for_point(100, 100);
     let size = win.outer_size().unwrap_or(PhysicalSize::new(264, 212));
@@ -244,6 +281,7 @@ fn position_pet_window_corner(win: &WebviewWindow, offset_idx: usize) {
     let init_x = (work.right - size.width as i32 - margin_right).max(work.left);
     let init_y = (work.bottom - size.height as i32 + foot_offset).max(work.top);
     let _ = win.set_position(PhysicalPosition::new(init_x, init_y));
+    sync_window_pos_cache(state, win.label(), init_x, init_y, sf);
 }
 
 fn ensure_pet_window(
@@ -259,6 +297,7 @@ fn ensure_pet_window(
             let entry = map.entry(slot_id.to_string()).or_default();
             entry.is_visible = true;
         }
+        state.bump_version();
         return Ok(existing);
     }
 
@@ -276,12 +315,11 @@ fn ensure_pet_window(
         .build()
         .map_err(|e| e.to_string())?;
 
-    position_pet_window_corner(&win, offset_idx);
-    let _ = win.set_ignore_cursor_events(true);
-
     if let Ok(mut map) = state.click_states.lock() {
         map.insert(slot_id.to_string(), WindowClickState::default());
     }
+    position_pet_window_corner(&win, offset_idx, state);
+    let _ = win.set_ignore_cursor_events(true);
 
     Ok(win)
 }
@@ -294,7 +332,7 @@ fn open_manager_window_internal(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(app, "manager", WebviewUrl::App("index.html?view=manager".into()))
+    WebviewWindowBuilder::new(app, "manager", WebviewUrl::App("index.html?view=manager".into()))
         .title("DeskPet 2.5D — Kho Linh Vật")
         .inner_size(920.0, 650.0)
         .min_inner_size(720.0, 520.0)
@@ -304,14 +342,6 @@ fn open_manager_window_internal(app: &AppHandle) -> Result<(), String> {
         .center()
         .build()
         .map_err(|e| e.to_string())?;
-
-    let win_clone = win.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            let _ = win_clone.hide();
-        }
-    });
 
     Ok(())
 }
@@ -327,6 +357,7 @@ fn update_hitboxes(
         let entry = map.entry(label).or_default();
         entry.hitboxes = rects;
     }
+    state.bump_version();
 }
 
 #[tauri::command]
@@ -343,6 +374,7 @@ fn set_dragging(
             entry.last_ignore_cursor = false;
         }
     }
+    state.bump_version();
     if dragging {
         window
             .set_ignore_cursor_events(false)
@@ -385,8 +417,25 @@ fn set_window_bounds(
     width: Option<f64>,
     height: Option<f64>,
     window: WebviewWindow,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let sf = window.scale_factor().map_err(|e| e.to_string())?;
+    let px = (x * sf).round() as i32;
+    let py = (y * sf).round() as i32;
+    let has_resize = width.is_some() && height.is_some();
+
+    if !has_resize {
+        if let Ok(map) = state.click_states.lock() {
+            if let Some(entry) = map.get(window.label()) {
+                if entry.win_x_phys == px
+                    && entry.win_y_phys == py
+                    && (entry.scale_factor - sf).abs() < 0.001
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
 
     if let (Some(w), Some(h)) = (width, height) {
         let pw = (w * sf).round().max(64.0) as u32;
@@ -396,12 +445,11 @@ fn set_window_bounds(
             .map_err(|e| e.to_string())?;
     }
 
-    let px = (x * sf).round() as i32;
-    let py = (y * sf).round() as i32;
     window
         .set_position(PhysicalPosition::new(px, py))
         .map_err(|e| e.to_string())?;
 
+    sync_window_pos_cache(&state, window.label(), px, py, sf);
     Ok(())
 }
 
@@ -411,7 +459,7 @@ fn get_roster(state: State<'_, Arc<AppState>>) -> Vec<PetSlotState> {
 }
 
 #[tauri::command]
-fn set_slot_pet(
+async fn set_slot_pet(
     slot_id: String,
     pet_id: String,
     theme_id: String,
@@ -434,12 +482,21 @@ fn set_slot_pet(
 }
 
 #[tauri::command]
-fn add_or_clone_pet(
+async fn add_or_clone_pet(
     pet_id: String,
     theme_id: String,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<PetSlotState>, String> {
+    if state
+        .is_spawning
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Đang tạo linh vật, vui lòng đợi...".to_string());
+    }
+    let _spawn_guard = SpawnGuard(&state.is_spawning);
+
     let next_slot_id: Option<(String, usize)>;
     {
         let guard = state.roster.lock().map_err(|e| e.to_string())?;
@@ -467,7 +524,13 @@ fn add_or_clone_pet(
         });
     }
 
-    ensure_pet_window(&app, &state, &slot_id, offset_idx)?;
+    if let Err(err) = ensure_pet_window(&app, &state, &slot_id, offset_idx) {
+        if let Ok(mut guard) = state.roster.lock() {
+            guard.retain(|s| s.slot_id != slot_id);
+        }
+        return Err(err);
+    }
+
     show_all_pets(&app, &state);
     emit_roster_updated(&app, &state);
 
@@ -475,7 +538,7 @@ fn add_or_clone_pet(
 }
 
 #[tauri::command]
-fn remove_pet_slot(
+async fn remove_pet_slot(
     slot_id: String,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -489,7 +552,6 @@ fn remove_pet_slot(
         }
 
         if slot_id == "main" {
-            // Preserve the primary 'main' window; promote the last slot into 'main' and close the extra window
             if let Some(last_slot) = guard.pop() {
                 if let Some(main_slot) = guard.iter_mut().find(|s| s.slot_id == "main") {
                     main_slot.pet_id = last_slot.pet_id;
@@ -507,6 +569,7 @@ fn remove_pet_slot(
         if let Ok(mut map) = state.click_states.lock() {
             map.remove(&close_label);
         }
+        state.bump_version();
         if let Some(win) = app.get_webview_window(&close_label) {
             let _ = win.close();
         }
@@ -517,7 +580,7 @@ fn remove_pet_slot(
 }
 
 #[tauri::command]
-fn open_manager_window(app: AppHandle) -> Result<(), String> {
+async fn open_manager_window(app: AppHandle) -> Result<(), String> {
     open_manager_window_internal(&app)
 }
 
@@ -563,13 +626,14 @@ fn trigger_theme_interaction(
 }
 
 #[tauri::command]
-fn hide_to_tray(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn hide_to_tray(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     hide_all_pets(&app, &state);
     Ok(())
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) {
+fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    state.allow_exit.store(true, Ordering::SeqCst);
     app.exit(0);
 }
 
@@ -590,6 +654,7 @@ fn hide_all_pets(app: &AppHandle, state: &Arc<AppState>) {
             }
         }
     }
+    state.bump_version();
 
     for id in &slot_ids {
         if let Some(win) = app.get_webview_window(id) {
@@ -617,6 +682,7 @@ fn show_all_pets(app: &AppHandle, state: &Arc<AppState>) {
             entry.is_visible = true;
         }
     }
+    state.bump_version();
 
     for id in &slot_ids {
         if let Some(win) = app.get_webview_window(id) {
@@ -643,32 +709,52 @@ fn toggle_all_pets_visibility(app: &AppHandle, state: &Arc<AppState>) {
 }
 
 fn spawn_click_through_watcher(app_handle: AppHandle, state: Arc<AppState>) {
-    thread::spawn(move || loop {
-        let cursor = win32::cursor_pos();
+    thread::spawn(move || {
+        let mut prev_cursor: Option<(i32, i32)> = None;
+        let mut prev_version: u64 = 0;
 
-        let snapshot: Vec<(String, WindowClickState)> = state
-            .click_states
-            .lock()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
+        loop {
+            let cursor = win32::cursor_pos();
+            let ver = state.state_version.load(Ordering::Relaxed);
 
-        let mut any_visible = false;
-        let mut updates: Vec<(String, bool)> = Vec::new();
-
-        for (label, cstate) in &snapshot {
-            if !cstate.is_visible {
+            if cursor == prev_cursor && ver == prev_version {
+                let any_vis = state
+                    .click_states
+                    .lock()
+                    .map(|m| m.values().any(|v| v.is_visible))
+                    .unwrap_or(false);
+                thread::sleep(Duration::from_millis(if any_vis { 45 } else { 220 }));
                 continue;
             }
-            any_visible = true;
 
-            if let Some(win) = app_handle.get_webview_window(label) {
+            prev_cursor = cursor;
+            prev_version = ver;
+
+            let snapshot: Vec<(String, WindowClickState)> = state
+                .click_states
+                .lock()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+
+            let mut any_visible = false;
+            let mut updates: Vec<(String, bool)> = Vec::new();
+
+            for (label, cstate) in &snapshot {
+                if !cstate.is_visible {
+                    continue;
+                }
+                any_visible = true;
+
                 let should_ignore = if cstate.is_dragging {
                     false
-                } else if let (Some((cx, cy)), Ok(pos), Ok(sf)) =
-                    (cursor, win.outer_position(), win.scale_factor())
-                {
-                    let lx = ((cx - pos.x) as f64) / sf;
-                    let ly = ((cy - pos.y) as f64) / sf;
+                } else if let Some((cx, cy)) = cursor {
+                    let sf = if cstate.scale_factor > 0.0 {
+                        cstate.scale_factor
+                    } else {
+                        1.0
+                    };
+                    let lx = ((cx - cstate.win_x_phys) as f64) / sf;
+                    let ly = ((cy - cstate.win_y_phys) as f64) / sf;
                     let hit = cstate.hitboxes.iter().any(|r| {
                         lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height
                     });
@@ -678,32 +764,36 @@ fn spawn_click_through_watcher(app_handle: AppHandle, state: Arc<AppState>) {
                 };
 
                 if should_ignore != cstate.last_ignore_cursor {
-                    let _ = win.set_ignore_cursor_events(should_ignore);
-                    updates.push((label.clone(), should_ignore));
-                }
-            }
-        }
-
-        if !updates.is_empty() {
-            if let Ok(mut map) = state.click_states.lock() {
-                for (label, ignore) in updates {
-                    if let Some(entry) = map.get_mut(&label) {
-                        entry.last_ignore_cursor = ignore;
+                    if let Some(win) = app_handle.get_webview_window(label) {
+                        let _ = win.set_ignore_cursor_events(should_ignore);
+                        updates.push((label.clone(), should_ignore));
                     }
                 }
             }
-        }
 
-        thread::sleep(Duration::from_millis(if any_visible { 32 } else { 140 }));
+            if !updates.is_empty() {
+                if let Ok(mut map) = state.click_states.lock() {
+                    for (label, ignore) in updates {
+                        if let Some(entry) = map.get_mut(&label) {
+                            entry.last_ignore_cursor = ignore;
+                        }
+                    }
+                }
+            }
+
+            thread::sleep(Duration::from_millis(if any_visible { 45 } else { 220 }));
+        }
     });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = Arc::new(AppState::default());
+    let state_setup = state.clone();
+    let state_run = state.clone();
 
-    tauri::Builder::default()
-        .manage(state.clone())
+    let app = tauri::Builder::default()
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
             update_hitboxes,
             set_dragging,
@@ -724,10 +814,9 @@ pub fn run() {
                 .get_webview_window("main")
                 .expect("main window must exist");
 
-            position_pet_window_corner(&win, 0);
+            position_pet_window_corner(&win, 0, &state_setup);
             let _ = win.set_ignore_cursor_events(true);
 
-            // Build System Tray Menu
             let manager_item =
                 MenuItem::with_id(app, "open_manager", "Mở Kho Linh Vật", true, None::<&str>)?;
             let toggle_item =
@@ -758,8 +847,8 @@ pub fn run() {
                 ],
             )?;
 
-            let state_menu = state.clone();
-            let state_tray = state.clone();
+            let state_menu = state_setup.clone();
+            let state_tray = state_setup.clone();
 
             let icon = app
                 .default_window_icon()
@@ -773,7 +862,10 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open_manager" => {
-                        let _ = open_manager_window_internal(app);
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = open_manager_window_internal(&app_clone);
+                        });
                     }
                     "toggle" => toggle_all_pets_visibility(app, &state_menu),
                     "group_interact" => {
@@ -785,6 +877,7 @@ pub fn run() {
                         let _ = app.emit("tray:reset", ());
                     }
                     "quit" => {
+                        state_menu.allow_exit.store(true, Ordering::SeqCst);
                         app.exit(0);
                     }
                     _ => {}
@@ -801,10 +894,18 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            spawn_click_through_watcher(app.handle().clone(), state.clone());
+            spawn_click_through_watcher(app.handle().clone(), state_setup.clone());
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running DeskPet 2.5D");
+        .build(tauri::generate_context!())
+        .expect("error while building DeskPet 2.5D");
+
+    app.run(move |_app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            if !state_run.allow_exit.load(Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
+    });
 }

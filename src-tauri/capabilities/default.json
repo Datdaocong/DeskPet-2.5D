@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for DeskPet 2.5D transparent overlay widget",
-  "windows": ["main"],
+  "description": "Default capabilities for DeskPet 2.5D multi-pet overlay widgets and manager studio",
+  "windows": ["main", "pet-1", "pet-2", "manager"],
   "permissions": [
     "core:default",
     "core:event:default",
@@ -13,6 +13,8 @@
     "core:window:allow-outer-position",
     "core:window:allow-outer-size",
     "core:window:allow-hide",
-    "core:window:allow-show"
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-close"
   ]
 }

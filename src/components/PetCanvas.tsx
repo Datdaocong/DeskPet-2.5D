@@ -4,20 +4,30 @@ import { PhysicsEngine } from '../engine/PhysicsEngine';
 import { Pixel25DRenderer } from '../engine/Pixel25DRenderer';
 import { SoundSynth } from '../engine/SoundSynth';
 import {
+  addOrClonePet,
   DesktopState,
   getDesktopState,
+  getRoster,
   hideToTray,
   HitRect,
   listenEvent,
+  openManagerWindow,
+  PetSlotState,
+  removePetSlot,
+  reportPetPosition,
   setDragging,
+  setSlotPet,
   setWindowBounds,
+  ThemeInteractPayload,
+  triggerThemeInteraction,
   updateHitboxes,
 } from '../engine/TauriBridge';
+import { pickThemeDialogue } from '../engine/ThemeInteractions';
 import { DEFAULT_PET_ID, getPetById } from '../pets/petRegistry';
+import { PetThemeId } from '../pets/types';
 import { QuickMenu, SpeechBubble } from './QuickMenu';
 
 const STORAGE_PET_KEY = 'deskpet.petId';
-const STORAGE_SCALE_KEY = 'deskpet.scale';
 const STORAGE_MUTE_KEY = 'deskpet.muted';
 
 const MIN_SCALE = 0.5;
@@ -41,18 +51,29 @@ function getWindowMetrics(scale: number) {
   return { petSize, width, height, footX, footY, petLeft, petTop };
 }
 
-export const PetCanvas: React.FC = () => {
+interface PetCanvasProps {
+  slotId?: string;
+}
+
+export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
+  const scaleStorageKey = `deskpet.${slotId}.scale`;
+
   const [petId, setPetId] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_PET_KEY) || DEFAULT_PET_ID;
-    } catch {
-      return DEFAULT_PET_ID;
+    if (slotId === 'main') {
+      try {
+        return localStorage.getItem(STORAGE_PET_KEY) || DEFAULT_PET_ID;
+      } catch {
+        return DEFAULT_PET_ID;
+      }
     }
+    return DEFAULT_PET_ID;
   });
+
+  const [roster, setRoster] = useState<PetSlotState[]>([]);
 
   const [scale, setScale] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem(STORAGE_SCALE_KEY));
+      const saved = Number(localStorage.getItem(scaleStorageKey));
       return Number.isFinite(saved) && saved >= MIN_SCALE && saved <= MAX_SCALE ? saved : 1;
     } catch {
       return 1;
@@ -99,6 +120,9 @@ export const PetCanvas: React.FC = () => {
   const metricsRef = useRef(metrics);
   metricsRef.current = metrics;
 
+  const rosterRef = useRef(roster);
+  rosterRef.current = roster;
+
   const isDraggingRef = useRef(false);
   const dragMovedRef = useRef(false);
   const dragStartScreenRef = useRef({ x: 0, y: 0, t: 0 });
@@ -106,6 +130,7 @@ export const PetCanvas: React.FC = () => {
   const autoHideMenuTimerRef = useRef<number | null>(null);
   const hoveringPetRef = useRef(false);
   const hoveringMenuRef = useRef(false);
+  const lastReportedPosRef = useRef({ x: 0, y: 0, t: 0 });
 
   const desktopRef = useRef<DesktopState>({
     cursorX: 0,
@@ -175,16 +200,104 @@ export const PetCanvas: React.FC = () => {
     }
   }, [muted]);
 
-  // Sync pet changes
+  // Sync pet definition changes
   useEffect(() => {
     rendererRef.current?.setPet(pet);
     machineRef.current?.resetForPet(pet);
-    try {
-      localStorage.setItem(STORAGE_PET_KEY, pet.id);
-    } catch {
-      // ignore
+    if (slotId === 'main') {
+      try {
+        localStorage.setItem(STORAGE_PET_KEY, pet.id);
+      } catch {
+        // ignore
+      }
     }
-  }, [pet]);
+  }, [pet, slotId]);
+
+  // Sync roster & slot assignment
+  useEffect(() => {
+    let active = true;
+    const applyRoster = (list: PetSlotState[]) => {
+      if (!active) return;
+      setRoster(list);
+      const mine = list.find((s) => s.slotId === slotId);
+      if (mine) {
+        setPetId((curr) => (curr === mine.petId ? curr : mine.petId));
+        setVisible(mine.visible);
+      }
+    };
+
+    void getRoster().then((list) => {
+      if (!active) return;
+      if (slotId === 'main') {
+        try {
+          const savedId = localStorage.getItem(STORAGE_PET_KEY);
+          const mine = list.find((s) => s.slotId === 'main');
+          if (savedId && mine && savedId !== mine.petId) {
+            const savedPet = getPetById(savedId);
+            void setSlotPet('main', savedPet.id, savedPet.theme);
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      applyRoster(list);
+    });
+
+    const unlistenPromises: Array<Promise<() => void>> = [];
+    unlistenPromises.push(listenEvent<PetSlotState[]>('roster:updated', applyRoster));
+
+    return () => {
+      active = false;
+      unlistenPromises.forEach((p) => {
+        void p.then((fn) => fn());
+      });
+    };
+  }, [slotId]);
+
+  // Trigger a same-theme pair interaction (coordinated from primary slot)
+  const triggerSameThemePair = useCallback((list: PetSlotState[]) => {
+    const byTheme = new Map<PetThemeId, PetSlotState[]>();
+    for (const s of list) {
+      if (!s.visible) continue;
+      const tid = s.themeId as PetThemeId;
+      const arr = byTheme.get(tid) ?? [];
+      arr.push(s);
+      byTheme.set(tid, arr);
+    }
+    const candidates = [...byTheme.entries()].filter(([, arr]) => arr.length >= 2);
+    if (candidates.length === 0) return;
+
+    const [themeId, slots] = candidates[Math.floor(Math.random() * candidates.length)];
+    const idxA = Math.floor(Math.random() * slots.length);
+    let idxB = Math.floor(Math.random() * slots.length);
+    if (idxB === idxA) idxB = (idxA + 1) % slots.length;
+
+    const slotA = slots[idxA];
+    const slotB = slots[idxB];
+    const dialogue = pickThemeDialogue(themeId);
+
+    void triggerThemeInteraction(
+      slotA.slotId,
+      slotB.slotId,
+      themeId,
+      dialogue.lineA,
+      dialogue.lineB,
+      dialogue.particleStyle,
+      dialogue.particleColors,
+    );
+  }, []);
+
+  // Periodic same-theme interaction coordinator (only on main slot)
+  useEffect(() => {
+    if (slotId !== 'main') return;
+    const intervalId = window.setInterval(() => {
+      if (rosterRef.current.length >= 2) {
+        triggerSameThemePair(rosterRef.current);
+      }
+    }, 65000);
+    return () => window.clearInterval(intervalId);
+  }, [slotId, triggerSameThemePair]);
 
   // Initialize desktop work area and window size on mount & scale changes
   const initializedRef = useRef(false);
@@ -200,7 +313,7 @@ export const PetCanvas: React.FC = () => {
 
       if (!initializedRef.current) {
         initializedRef.current = true;
-        physics.windowWidth = 220;
+        physics.windowWidth = 264;
         physics.windowHeight = 212;
         physics.x = state.winX;
         physics.y = state.winY;
@@ -213,13 +326,18 @@ export const PetCanvas: React.FC = () => {
       }
 
       await setWindowBounds(physics.x, physics.y, metrics.width, metrics.height);
+      void reportPetPosition(
+        slotId,
+        physics.x + metrics.width * 0.5,
+        physics.y + metrics.footY,
+      );
       syncHitboxesNow();
     };
 
     void applyBounds();
 
     try {
-      localStorage.setItem(STORAGE_SCALE_KEY, String(scale));
+      localStorage.setItem(scaleStorageKey, String(scale));
     } catch {
       // ignore
     }
@@ -227,7 +345,7 @@ export const PetCanvas: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [metrics.width, metrics.height, scale, syncHitboxesNow]);
+  }, [metrics.width, metrics.height, metrics.footY, scale, scaleStorageKey, slotId, syncHitboxesNow]);
 
   // Sync hitboxes whenever menuOpen changes
   useEffect(() => {
@@ -256,22 +374,9 @@ export const PetCanvas: React.FC = () => {
     }
   }, [metrics.width, metrics.height]);
 
-  // System Tray Event Listeners
+  // System Tray & Theme Interaction Event Listeners
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
-
-    void listenEvent<string>('tray:switch-pet', (nextId) => {
-      soundRef.current?.play('switch');
-      setPetId(nextId);
-    }).then((fn) => unlisteners.push(fn));
-
-    void listenEvent<void>('tray:trigger-action', () => {
-      machineRef.current?.triggerMischief(
-        petRef.current,
-        physicsRef.current!,
-        soundRef.current!,
-      );
-    }).then((fn) => unlisteners.push(fn));
 
     void listenEvent<void>('tray:reset', () => {
       const p = physicsRef.current!;
@@ -287,10 +392,42 @@ export const PetCanvas: React.FC = () => {
       }
     }).then((fn) => unlisteners.push(fn));
 
+    void listenEvent<void>('tray:group-interact', () => {
+      if (slotId === 'main') {
+        void getRoster().then((list) => triggerSameThemePair(list));
+      }
+    }).then((fn) => unlisteners.push(fn));
+
+    void listenEvent<ThemeInteractPayload>('pet:theme-interact', (payload) => {
+      if (payload.sourceSlot !== slotId && payload.targetSlot !== slotId) return;
+      const otherSlotId = payload.sourceSlot === slotId ? payload.targetSlot : payload.sourceSlot;
+      const isInitiator = payload.sourceSlot === slotId;
+      const line = isInitiator ? payload.lineA : payload.lineB;
+      const delayMs = isInitiator ? 0 : 1250;
+
+      void getRoster().then((list) => {
+        const physics = physicsRef.current!;
+        const m = metricsRef.current;
+        const myCenterX = physics.x + m.width * 0.5;
+        const other = list.find((s) => s.slotId === otherSlotId);
+        const targetCenterX = other ? other.centerX : myCenterX + 120;
+
+        machineRef.current?.startBuddyInteraction(
+          targetCenterX,
+          myCenterX,
+          line,
+          delayMs,
+          payload.particleStyle,
+          payload.particleColors,
+          physics,
+        );
+      });
+    }).then((fn) => unlisteners.push(fn));
+
     return () => {
       unlisteners.forEach((u) => u());
     };
-  }, []);
+  }, [slotId, triggerSameThemePair]);
 
   const endDragInteraction = useCallback(() => {
     if (!isDraggingRef.current) return;
@@ -308,7 +445,10 @@ export const PetCanvas: React.FC = () => {
       physics.endDrag();
       machine.onRelease(physics);
     }
-  }, []);
+
+    const m = metricsRef.current;
+    void reportPetPosition(slotId, physics.x + m.width * 0.5, physics.y + m.footY);
+  }, [slotId]);
 
   // Global mouseup safety handler during drag
   useEffect(() => {
@@ -347,9 +487,9 @@ export const PetCanvas: React.FC = () => {
       const machine = machineRef.current!;
       const renderer = rendererRef.current!;
       const sound = soundRef.current!;
+      const m = metricsRef.current;
 
-      // Poll OS cursor/workArea at ~30Hz while dragging, or ~8Hz otherwise
-      const pollInterval = isDraggingRef.current ? 16 : 120;
+      const pollInterval = isDraggingRef.current ? 16 : 160;
       if (!pollingDesktopRef.current && now - lastDesktopPollRef.current >= pollInterval) {
         pollingDesktopRef.current = true;
         lastDesktopPollRef.current = now;
@@ -394,7 +534,25 @@ export const PetCanvas: React.FC = () => {
         const moved = physics.step(dt, out.patrolVx);
         if (moved) {
           void setWindowBounds(physics.x, physics.y);
+          if (
+            now - lastReportedPosRef.current.t > 180 &&
+            (Math.abs(physics.x - lastReportedPosRef.current.x) > 8 ||
+              Math.abs(physics.y - lastReportedPosRef.current.y) > 8)
+          ) {
+            lastReportedPosRef.current = { x: physics.x, y: physics.y, t: now };
+            void reportPetPosition(slotId, physics.x + m.width * 0.5, physics.y + m.footY);
+          }
         }
+      }
+
+      if (out.burstRequest) {
+        renderer.spawnBurst(
+          m.footX,
+          m.footY - m.petSize * 0.7,
+          out.burstRequest.style,
+          out.burstRequest.colors,
+          out.burstRequest.count,
+        );
       }
 
       targetFps = isDraggingRef.current ? 30 : out.targetFps;
@@ -407,7 +565,6 @@ export const PetCanvas: React.FC = () => {
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (canvas && ctx) {
-        const m = metricsRef.current;
         renderer.render(ctx, m.width, m.height, {
           animState: out.animState,
           facing: physics.facing,
@@ -426,7 +583,7 @@ export const PetCanvas: React.FC = () => {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [visible, endDragInteraction]);
+  }, [visible, slotId, endDragInteraction]);
 
   const handlePetMouseDown = async (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -499,6 +656,23 @@ export const PetCanvas: React.FC = () => {
     }
   };
 
+  const handleCloneClick = async () => {
+    if (roster.length >= 3) return;
+    soundRef.current?.play('switch');
+    try {
+      const updated = await addOrClonePet(pet.id, pet.theme);
+      machineRef.current?.showSpeech(`Đã nhân bản ${pet.name}!`, 2.2);
+      if (updated.length >= 2) {
+        window.setTimeout(() => {
+          triggerSameThemePair(updated);
+        }, 900);
+      }
+    } catch {
+      machineRef.current?.showSpeech('Đã đạt tối đa 3 linh vật!', 2.2);
+    }
+    scheduleMenuAutoHide();
+  };
+
   const uiBottomPx = metrics.petSize + FOOT_MARGIN_BOTTOM + 8;
 
   return (
@@ -517,12 +691,12 @@ export const PetCanvas: React.FC = () => {
         bottomPx={uiBottomPx}
         scale={scale}
         muted={muted}
-        canClone={false}
-        isPrimarySlot={true}
+        canClone={roster.length < 3}
+        isPrimarySlot={slotId === 'main'}
         menuRef={menuRef}
         onOpenManager={() => {
-          machineRef.current?.showSpeech('Kho Linh Vật sẽ mở ở bản cập nhật kế tiếp!', 2.4);
-          scheduleMenuAutoHide();
+          setMenuOpen(false);
+          void openManagerWindow();
         }}
         onZoomDelta={(d) => {
           setScale((prev) => clampScale(prev + d));
@@ -533,7 +707,7 @@ export const PetCanvas: React.FC = () => {
           scheduleMenuAutoHide();
         }}
         onClonePet={() => {
-          scheduleMenuAutoHide();
+          void handleCloneClick();
         }}
         onToggleMute={() => {
           setMuted((m) => !m);
@@ -541,7 +715,11 @@ export const PetCanvas: React.FC = () => {
         }}
         onHideOrClose={() => {
           setMenuOpen(false);
-          void hideToTray();
+          if (slotId === 'main') {
+            void hideToTray();
+          } else {
+            void removePetSlot(slotId);
+          }
         }}
         onMouseEnterMenu={() => {
           hoveringMenuRef.current = true;

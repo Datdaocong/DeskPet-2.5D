@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { ParticleStyle, PetThemeId } from '../pets/types';
 
 export interface HitRect {
   x: number;
@@ -23,6 +24,25 @@ export interface DesktopState {
   winY: number;
   scaleFactor: number;
   workArea: WorkArea;
+}
+
+export interface PetSlotState {
+  slotId: string;
+  petId: string;
+  themeId: string;
+  centerX: number;
+  footY: number;
+  visible: boolean;
+}
+
+export interface ThemeInteractPayload {
+  sourceSlot: string;
+  targetSlot: string;
+  themeId: PetThemeId;
+  lineA: string;
+  lineB: string;
+  particleStyle: ParticleStyle;
+  particleColors: string[];
 }
 
 export function isTauriRuntime(): boolean {
@@ -78,6 +98,87 @@ export async function setWindowBounds(
     await invoke('set_window_bounds', { x, y, width, height });
   } catch {
     // Ignore transient IPC errors
+  }
+}
+
+export async function getRoster(): Promise<PetSlotState[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        slotId: 'main',
+        petId: 'bytebot',
+        themeId: 'classic',
+        centerX: 600,
+        footY: 500,
+        visible: true,
+      },
+    ];
+  }
+  return invoke<PetSlotState[]>('get_roster');
+}
+
+export async function setSlotPet(
+  slotId: string,
+  petId: string,
+  themeId: PetThemeId,
+): Promise<PetSlotState[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PetSlotState[]>('set_slot_pet', { slotId, petId, themeId });
+}
+
+export async function addOrClonePet(
+  petId: string,
+  themeId: PetThemeId,
+): Promise<PetSlotState[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PetSlotState[]>('add_or_clone_pet', { petId, themeId });
+}
+
+export async function removePetSlot(slotId: string): Promise<PetSlotState[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PetSlotState[]>('remove_pet_slot', { slotId });
+}
+
+export async function openManagerWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('open_manager_window');
+}
+
+export async function reportPetPosition(
+  slotId: string,
+  centerX: number,
+  footY: number,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('report_pet_position', { slotId, centerX, footY });
+  } catch {
+    // ignore
+  }
+}
+
+export async function triggerThemeInteraction(
+  sourceSlot: string,
+  targetSlot: string,
+  themeId: PetThemeId,
+  lineA: string,
+  lineB: string,
+  particleStyle: ParticleStyle,
+  particleColors: readonly string[],
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('trigger_theme_interaction', {
+      sourceSlot,
+      targetSlot,
+      themeId,
+      lineA,
+      lineB,
+      particleStyle,
+      particleColors: [...particleColors],
+    });
+  } catch {
+    // ignore
   }
 }
 

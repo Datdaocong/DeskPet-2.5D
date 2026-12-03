@@ -1,11 +1,17 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+const MAX_PETS: usize = 3;
+const SLOT_IDS: [&str; MAX_PETS] = ["main", "pet-1", "pet-2"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,20 +43,70 @@ pub struct DesktopState {
     pub work_area: WorkArea,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetSlotState {
+    pub slot_id: String,
+    pub pet_id: String,
+    pub theme_id: String,
+    pub center_x: f64,
+    pub foot_y: f64,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeInteractPayload {
+    pub source_slot: String,
+    pub target_slot: String,
+    pub theme_id: String,
+    pub line_a: String,
+    pub line_b: String,
+    pub particle_style: String,
+    pub particle_colors: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct WindowClickState {
+    hitboxes: Vec<HitRect>,
+    is_dragging: bool,
+    is_visible: bool,
+    last_ignore_cursor: bool,
+}
+
+impl Default for WindowClickState {
+    fn default() -> Self {
+        Self {
+            hitboxes: Vec::new(),
+            is_dragging: false,
+            is_visible: true,
+            last_ignore_cursor: true,
+        }
+    }
+}
+
 pub struct AppState {
-    hitboxes: Mutex<Vec<HitRect>>,
-    is_dragging: AtomicBool,
-    is_visible: AtomicBool,
-    last_ignore_cursor: AtomicBool,
+    click_states: Mutex<HashMap<String, WindowClickState>>,
+    roster: Mutex<Vec<PetSlotState>>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
+        let mut click_states = HashMap::new();
+        click_states.insert("main".to_string(), WindowClickState::default());
+
+        let initial_roster = vec![PetSlotState {
+            slot_id: "main".to_string(),
+            pet_id: "bytebot".to_string(),
+            theme_id: "classic".to_string(),
+            center_x: 1000.0,
+            foot_y: 900.0,
+            visible: true,
+        }];
+
         Self {
-            hitboxes: Mutex::new(Vec::new()),
-            is_dragging: AtomicBool::new(false),
-            is_visible: AtomicBool::new(true),
-            last_ignore_cursor: AtomicBool::new(true),
+            click_states: Mutex::new(click_states),
+            roster: Mutex::new(initial_roster),
         }
     }
 }
@@ -173,10 +229,103 @@ mod win32 {
     }
 }
 
+fn emit_roster_updated(app: &AppHandle, state: &Arc<AppState>) {
+    if let Ok(guard) = state.roster.lock() {
+        let _ = app.emit("roster:updated", guard.clone());
+    }
+}
+
+fn position_pet_window_corner(win: &WebviewWindow, offset_idx: usize) {
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let work = win32::work_area_for_point(100, 100);
+    let size = win.outer_size().unwrap_or(PhysicalSize::new(264, 212));
+    let margin_right = ((36.0 + (offset_idx as f64) * 145.0) * sf).round() as i32;
+    let foot_offset = (12.0 * sf).round() as i32;
+    let init_x = (work.right - size.width as i32 - margin_right).max(work.left);
+    let init_y = (work.bottom - size.height as i32 + foot_offset).max(work.top);
+    let _ = win.set_position(PhysicalPosition::new(init_x, init_y));
+}
+
+fn ensure_pet_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    slot_id: &str,
+    offset_idx: usize,
+) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window(slot_id) {
+        let _ = existing.show();
+        let _ = existing.set_always_on_top(true);
+        if let Ok(mut map) = state.click_states.lock() {
+            let entry = map.entry(slot_id.to_string()).or_default();
+            entry.is_visible = true;
+        }
+        return Ok(existing);
+    }
+
+    let url = format!("index.html?view=pet&slot={slot_id}");
+    let win = WebviewWindowBuilder::new(app, slot_id, WebviewUrl::App(url.into()))
+        .title("DeskPet 2.5D")
+        .inner_size(264.0, 212.0)
+        .resizable(false)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .focused(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    position_pet_window_corner(&win, offset_idx);
+    let _ = win.set_ignore_cursor_events(true);
+
+    if let Ok(mut map) = state.click_states.lock() {
+        map.insert(slot_id.to_string(), WindowClickState::default());
+    }
+
+    Ok(win)
+}
+
+fn open_manager_window_internal(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("manager") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(app, "manager", WebviewUrl::App("index.html?view=manager".into()))
+        .title("DeskPet 2.5D — Kho Linh Vật")
+        .inner_size(920.0, 650.0)
+        .min_inner_size(720.0, 520.0)
+        .resizable(true)
+        .transparent(false)
+        .decorations(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let win_clone = win.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_clone.hide();
+        }
+    });
+
+    Ok(())
+}
+
 #[tauri::command]
-fn update_hitboxes(rects: Vec<HitRect>, state: State<'_, Arc<AppState>>) {
-    if let Ok(mut guard) = state.hitboxes.lock() {
-        *guard = rects;
+fn update_hitboxes(
+    rects: Vec<HitRect>,
+    window: WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) {
+    let label = window.label().to_string();
+    if let Ok(mut map) = state.click_states.lock() {
+        let entry = map.entry(label).or_default();
+        entry.hitboxes = rects;
     }
 }
 
@@ -186,9 +335,15 @@ fn set_dragging(
     window: WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    state.is_dragging.store(dragging, Ordering::SeqCst);
+    let label = window.label().to_string();
+    if let Ok(mut map) = state.click_states.lock() {
+        let entry = map.entry(label).or_default();
+        entry.is_dragging = dragging;
+        if dragging {
+            entry.last_ignore_cursor = false;
+        }
+    }
     if dragging {
-        state.last_ignore_cursor.store(false, Ordering::SeqCst);
         window
             .set_ignore_cursor_events(false)
             .map_err(|e| e.to_string())?;
@@ -251,10 +406,165 @@ fn set_window_bounds(
 }
 
 #[tauri::command]
-fn hide_to_tray(window: WebviewWindow, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.is_visible.store(false, Ordering::SeqCst);
-    window.hide().map_err(|e| e.to_string())?;
-    let _ = window.emit("tray:visibility", false);
+fn get_roster(state: State<'_, Arc<AppState>>) -> Vec<PetSlotState> {
+    state.roster.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_slot_pet(
+    slot_id: String,
+    pet_id: String,
+    theme_id: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PetSlotState>, String> {
+    let updated = {
+        let mut guard = state.roster.lock().map_err(|e| e.to_string())?;
+        if let Some(slot) = guard.iter_mut().find(|s| s.slot_id == slot_id) {
+            slot.pet_id = pet_id;
+            slot.theme_id = theme_id;
+            slot.visible = true;
+        }
+        guard.clone()
+    };
+
+    show_all_pets(&app, &state);
+    emit_roster_updated(&app, &state);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn add_or_clone_pet(
+    pet_id: String,
+    theme_id: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PetSlotState>, String> {
+    let next_slot_id: Option<(String, usize)>;
+    {
+        let guard = state.roster.lock().map_err(|e| e.to_string())?;
+        if guard.len() >= MAX_PETS {
+            return Err("Đã đạt tối đa 3 linh vật trên màn hình.".to_string());
+        }
+        let available = SLOT_IDS
+            .iter()
+            .find(|candidate| !guard.iter().any(|s| s.slot_id == **candidate))
+            .map(|s| s.to_string());
+        next_slot_id = available.map(|id| (id, guard.len()));
+    }
+
+    let (slot_id, offset_idx) = next_slot_id.ok_or_else(|| "Không còn ô trống.".to_string())?;
+
+    {
+        let mut guard = state.roster.lock().map_err(|e| e.to_string())?;
+        guard.push(PetSlotState {
+            slot_id: slot_id.clone(),
+            pet_id,
+            theme_id,
+            center_x: 900.0 - (offset_idx as f64) * 145.0,
+            foot_y: 900.0,
+            visible: true,
+        });
+    }
+
+    ensure_pet_window(&app, &state, &slot_id, offset_idx)?;
+    show_all_pets(&app, &state);
+    emit_roster_updated(&app, &state);
+
+    Ok(state.roster.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn remove_pet_slot(
+    slot_id: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PetSlotState>, String> {
+    let mut window_to_close: Option<String> = None;
+
+    {
+        let mut guard = state.roster.lock().map_err(|e| e.to_string())?;
+        if guard.len() <= 1 {
+            return Err("Cần giữ lại ít nhất 1 linh vật (hoặc dùng nút ẩn vào System Tray).".to_string());
+        }
+
+        if slot_id == "main" {
+            // Preserve the primary 'main' window; promote the last slot into 'main' and close the extra window
+            if let Some(last_slot) = guard.pop() {
+                if let Some(main_slot) = guard.iter_mut().find(|s| s.slot_id == "main") {
+                    main_slot.pet_id = last_slot.pet_id;
+                    main_slot.theme_id = last_slot.theme_id;
+                }
+                window_to_close = Some(last_slot.slot_id);
+            }
+        } else if let Some(pos) = guard.iter().position(|s| s.slot_id == slot_id) {
+            guard.remove(pos);
+            window_to_close = Some(slot_id);
+        }
+    }
+
+    if let Some(close_label) = window_to_close {
+        if let Ok(mut map) = state.click_states.lock() {
+            map.remove(&close_label);
+        }
+        if let Some(win) = app.get_webview_window(&close_label) {
+            let _ = win.close();
+        }
+    }
+
+    emit_roster_updated(&app, &state);
+    Ok(state.roster.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn open_manager_window(app: AppHandle) -> Result<(), String> {
+    open_manager_window_internal(&app)
+}
+
+#[tauri::command]
+fn report_pet_position(
+    slot_id: String,
+    center_x: f64,
+    foot_y: f64,
+    state: State<'_, Arc<AppState>>,
+) {
+    if let Ok(mut guard) = state.roster.lock() {
+        if let Some(slot) = guard.iter_mut().find(|s| s.slot_id == slot_id) {
+            slot.center_x = center_x;
+            slot.foot_y = foot_y;
+        }
+    }
+}
+
+#[tauri::command]
+fn trigger_theme_interaction(
+    source_slot: String,
+    target_slot: String,
+    theme_id: String,
+    line_a: String,
+    line_b: String,
+    particle_style: String,
+    particle_colors: Vec<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    app.emit(
+        "pet:theme-interact",
+        ThemeInteractPayload {
+            source_slot,
+            target_slot,
+            theme_id,
+            line_a,
+            line_b,
+            particle_style,
+            particle_colors,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    hide_all_pets(&app, &state);
     Ok(())
 }
 
@@ -263,71 +573,128 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-fn toggle_window_visibility(app: &AppHandle, state: &Arc<AppState>) {
-    if let Some(win) = app.get_webview_window("main") {
-        let currently_visible = state.is_visible.load(Ordering::SeqCst);
-        if currently_visible {
-            state.is_visible.store(false, Ordering::SeqCst);
-            let _ = win.hide();
-            let _ = win.emit("tray:visibility", false);
-        } else {
-            state.is_visible.store(true, Ordering::SeqCst);
-            let _ = win.show();
-            let _ = win.set_always_on_top(true);
-            let _ = win.emit("tray:visibility", true);
+fn hide_all_pets(app: &AppHandle, state: &Arc<AppState>) {
+    let slot_ids: Vec<String> = state
+        .roster
+        .lock()
+        .map(|mut g| {
+            g.iter_mut().for_each(|s| s.visible = false);
+            g.iter().map(|s| s.slot_id.clone()).collect()
+        })
+        .unwrap_or_default();
+
+    if let Ok(mut map) = state.click_states.lock() {
+        for id in &slot_ids {
+            if let Some(entry) = map.get_mut(id) {
+                entry.is_visible = false;
+            }
         }
     }
+
+    for id in &slot_ids {
+        if let Some(win) = app.get_webview_window(id) {
+            let _ = win.hide();
+        }
+    }
+
+    let _ = app.emit("tray:visibility", false);
+    emit_roster_updated(app, state);
 }
 
-fn show_window_if_hidden(app: &AppHandle, state: &Arc<AppState>) {
-    if let Some(win) = app.get_webview_window("main") {
-        if !state.is_visible.load(Ordering::SeqCst) {
-            state.is_visible.store(true, Ordering::SeqCst);
+fn show_all_pets(app: &AppHandle, state: &Arc<AppState>) {
+    let slot_ids: Vec<String> = state
+        .roster
+        .lock()
+        .map(|mut g| {
+            g.iter_mut().for_each(|s| s.visible = true);
+            g.iter().map(|s| s.slot_id.clone()).collect()
+        })
+        .unwrap_or_default();
+
+    if let Ok(mut map) = state.click_states.lock() {
+        for id in &slot_ids {
+            let entry = map.entry(id.clone()).or_default();
+            entry.is_visible = true;
+        }
+    }
+
+    for id in &slot_ids {
+        if let Some(win) = app.get_webview_window(id) {
             let _ = win.show();
             let _ = win.set_always_on_top(true);
-            let _ = win.emit("tray:visibility", true);
         }
+    }
+
+    let _ = app.emit("tray:visibility", true);
+    emit_roster_updated(app, state);
+}
+
+fn toggle_all_pets_visibility(app: &AppHandle, state: &Arc<AppState>) {
+    let any_visible = state
+        .roster
+        .lock()
+        .map(|g| g.iter().any(|s| s.visible))
+        .unwrap_or(true);
+    if any_visible {
+        hide_all_pets(app, state);
+    } else {
+        show_all_pets(app, state);
     }
 }
 
 fn spawn_click_through_watcher(app_handle: AppHandle, state: Arc<AppState>) {
     thread::spawn(move || loop {
-        if !state.is_visible.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(140));
-            continue;
-        }
+        let cursor = win32::cursor_pos();
 
-        if let Some(win) = app_handle.get_webview_window("main") {
-            let is_drag = state.is_dragging.load(Ordering::SeqCst);
-            let should_ignore = if is_drag {
-                false
-            } else if let (Some((cx, cy)), Ok(pos), Ok(sf)) =
-                (win32::cursor_pos(), win.outer_position(), win.scale_factor())
-            {
-                let lx = ((cx - pos.x) as f64) / sf;
-                let ly = ((cy - pos.y) as f64) / sf;
-                let hit = state
-                    .hitboxes
-                    .lock()
-                    .map(|rects| {
-                        rects.iter().any(|r| {
-                            lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height
-                        })
-                    })
-                    .unwrap_or(false);
-                !hit
-            } else {
-                true
-            };
+        let snapshot: Vec<(String, WindowClickState)> = state
+            .click_states
+            .lock()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
 
-            let prev = state.last_ignore_cursor.load(Ordering::SeqCst);
-            if should_ignore != prev {
-                state.last_ignore_cursor.store(should_ignore, Ordering::SeqCst);
-                let _ = win.set_ignore_cursor_events(should_ignore);
+        let mut any_visible = false;
+        let mut updates: Vec<(String, bool)> = Vec::new();
+
+        for (label, cstate) in &snapshot {
+            if !cstate.is_visible {
+                continue;
+            }
+            any_visible = true;
+
+            if let Some(win) = app_handle.get_webview_window(label) {
+                let should_ignore = if cstate.is_dragging {
+                    false
+                } else if let (Some((cx, cy)), Ok(pos), Ok(sf)) =
+                    (cursor, win.outer_position(), win.scale_factor())
+                {
+                    let lx = ((cx - pos.x) as f64) / sf;
+                    let ly = ((cy - pos.y) as f64) / sf;
+                    let hit = cstate.hitboxes.iter().any(|r| {
+                        lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height
+                    });
+                    !hit
+                } else {
+                    true
+                };
+
+                if should_ignore != cstate.last_ignore_cursor {
+                    let _ = win.set_ignore_cursor_events(should_ignore);
+                    updates.push((label.clone(), should_ignore));
+                }
             }
         }
 
-        thread::sleep(Duration::from_millis(32));
+        if !updates.is_empty() {
+            if let Ok(mut map) = state.click_states.lock() {
+                for (label, ignore) in updates {
+                    if let Some(entry) = map.get_mut(&label) {
+                        entry.last_ignore_cursor = ignore;
+                    }
+                }
+            }
+        }
+
+        thread::sleep(Duration::from_millis(if any_visible { 32 } else { 140 }));
     });
 }
 
@@ -342,6 +709,13 @@ pub fn run() {
             set_dragging,
             get_desktop_state,
             set_window_bounds,
+            get_roster,
+            set_slot_pet,
+            add_or_clone_pet,
+            remove_pet_slot,
+            open_manager_window,
+            report_pet_position,
+            trigger_theme_interaction,
             hide_to_tray,
             quit_app
         ])
@@ -350,57 +724,36 @@ pub fn run() {
                 .get_webview_window("main")
                 .expect("main window must exist");
 
-            // Position pet cleanly at bottom-right above Windows 11 taskbar
-            let sf = win.scale_factor().unwrap_or(1.0);
-            let work = win32::work_area_for_point(100, 100);
-            let size = win.outer_size().unwrap_or(PhysicalSize::new(220, 212));
-            let margin_right = (36.0 * sf).round() as i32;
-            let foot_offset = (12.0 * sf).round() as i32;
-            let init_x = (work.right - size.width as i32 - margin_right).max(work.left);
-            let init_y = (work.bottom - size.height as i32 + foot_offset).max(work.top);
-            let _ = win.set_position(PhysicalPosition::new(init_x, init_y));
+            position_pet_window_corner(&win, 0);
             let _ = win.set_ignore_cursor_events(true);
 
             // Build System Tray Menu
+            let manager_item =
+                MenuItem::with_id(app, "open_manager", "Mở Kho Linh Vật", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Hiện / Ẩn Linh vật", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let pet_bytebot =
-                MenuItem::with_id(app, "pet_bytebot", "1. ByteBot (Robot AI)", true, None::<&str>)?;
-            let pet_kuroneko = MenuItem::with_id(
+            let group_interact_item = MenuItem::with_id(
                 app,
-                "pet_kuroneko",
-                "2. KuroNeko (Mèo Tai Nghe)",
+                "group_interact",
+                "Tương tác cùng chủ đề ngay",
                 true,
                 None::<&str>,
             )?;
-            let pet_emberslime = MenuItem::with_id(
-                app,
-                "pet_emberslime",
-                "3. EmberSlime (Slime Lửa)",
-                true,
-                None::<&str>,
-            )?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
-            let action_item =
-                MenuItem::with_id(app, "action", "Nghịch ngợm ngay!", true, None::<&str>)?;
             let reset_item =
                 MenuItem::with_id(app, "reset", "Đặt lại vị trí", true, None::<&str>)?;
-            let sep3 = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Thoát DeskPet", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
                 app,
                 &[
+                    &manager_item,
                     &toggle_item,
                     &sep1,
-                    &pet_bytebot,
-                    &pet_kuroneko,
-                    &pet_emberslime,
-                    &sep2,
-                    &action_item,
+                    &group_interact_item,
                     &reset_item,
-                    &sep3,
+                    &sep2,
                     &quit_item,
                 ],
             )?;
@@ -419,25 +772,16 @@ pub fn run() {
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "toggle" => toggle_window_visibility(app, &state_menu),
-                    "pet_bytebot" => {
-                        show_window_if_hidden(app, &state_menu);
-                        let _ = app.emit("tray:switch-pet", "bytebot");
+                    "open_manager" => {
+                        let _ = open_manager_window_internal(app);
                     }
-                    "pet_kuroneko" => {
-                        show_window_if_hidden(app, &state_menu);
-                        let _ = app.emit("tray:switch-pet", "kuroneko");
-                    }
-                    "pet_emberslime" => {
-                        show_window_if_hidden(app, &state_menu);
-                        let _ = app.emit("tray:switch-pet", "emberslime");
-                    }
-                    "action" => {
-                        show_window_if_hidden(app, &state_menu);
-                        let _ = app.emit("tray:trigger-action", ());
+                    "toggle" => toggle_all_pets_visibility(app, &state_menu),
+                    "group_interact" => {
+                        show_all_pets(app, &state_menu);
+                        let _ = app.emit("tray:group-interact", ());
                     }
                     "reset" => {
-                        show_window_if_hidden(app, &state_menu);
+                        show_all_pets(app, &state_menu);
                         let _ = app.emit("tray:reset", ());
                     }
                     "quit" => {
@@ -452,7 +796,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        toggle_window_visibility(tray.app_handle(), &state_tray);
+                        toggle_all_pets_visibility(tray.app_handle(), &state_tray);
                     }
                 })
                 .build(app)?;

@@ -1,24 +1,25 @@
-# DeskPet 2.5D (V1)
+# DeskPet 2.5D (V2)
 
 Ứng dụng mini widget linh vật **Pixel Art 2.5D** chạy nổi ở góc màn hình (Always-on-Top, nền trong suốt, không khung viền) trên **Windows 11**, xây dựng bằng **Tauri v2 + React + TypeScript + HTML5 Canvas**.
 
 ---
 
-## Tính năng chính (V1)
+## Tính năng nổi bật (V2)
 
-- **Cửa sổ nổi trong suốt & Smart Click-Through:** Vùng nền xung quanh linh vật cho phép click xuyên qua (`set_ignore_cursor_events`) xuống cửa sổ làm việc bên dưới; chỉ bắt chuột trong vùng hitbox linh vật và thanh `QuickMenu`.
-- **Đồ họa Pixel Art 2.5D nhiều lớp:** Render sắc nét (`image-rendering: pixelated`), không phụ thuộc ảnh mạng, gồm 4 lớp độ sâu: bóng đổ nền co giãn theo độ cao, đùn khối chiều sâu 2.5D, thân chính có hiệu ứng *squash & stretch*, chi tiết parallax và viền sáng cạnh trên (*rim light*).
-- **Vật lý & Tương tác:**
-  - **Drag & Throw:** Cầm chuột trái nhấc bổng linh vật và thả để rơi theo trọng lực, nảy đàn hồi trên mép trên thanh Taskbar (hỗ trợ đa màn hình).
-  - **Thu phóng mượt mà (`0.5x` – `2.5x`):** Lăn con lăn chuột trên linh vật hoặc dùng nút `+` / `-` trên `QuickMenu` (giữ cố định vị trí chân).
-  - **AI Tự động:** Đi dạo dọc mép màn hình (`Patrol`), thở/chớp mắt/ngồi gõ phím (`Idle`), ngủ gật hiện `Zzz` (`Sleep`), nhảy trêu chọc kèm bong bóng thoại pixel và âm thanh 8-bit tổng hợp cục bộ qua Web Audio API.
-- **Tối ưu hiệu năng chạy nền:** Giới hạn **30 FPS** khi tương tác/di chuyển, giảm xuống **14 FPS** khi đứng yên/ngủ và **0 FPS** khi thu gọn vào **System Tray**.
-
-## 3 Linh vật mẫu (V1)
-
-1. **ByteBot** — Robot AI lập trình viên xám bạc & màn hình LED cyan, ăng-ten nhấp nháy, động cơ phản lực mini.
-2. **KuroNeko** — Mèo đen than chì đeo tai nghe neon, đuôi vẫy sin-wave 2.5D, biết cuộn tròn ngủ và tự nhảy vồ con trỏ chuột khi chuột đứng yên gần nó ≥ 5 giây.
-3. **EmberSlime** — Khối thạch cam hổ phách bán trong suốt có lõi lửa trễ đàn hồi bên trong, co giãn cực dẻo khi nhảy và bắn hạt tàn lửa pixel.
+- **Thanh điều khiển kính mờ tách biệt (`QuickMenu`):** Thiết kế dock kính mờ hiện đại (`backdrop-filter: blur`), icon SVG tối giản, tách biệt rõ với đồ họa pixel của linh vật bên dưới.
+- **Kho Linh Vật (`DeskPet Studio`):** Mở cửa sổ quản lý chuyên dụng từ nút lưới trên `QuickMenu` hoặc System Tray để duyệt, lọc theo chủ đề, tìm kiếm, đổi linh vật cho từng ô hoặc nhân bản.
+- **38 Linh vật chia theo 7 chủ đề + Bộ gốc:**
+  - *Nguyên bản (3):* ByteBot, KuroNeko, EmberSlime
+  - *Động vật (5):* Shiba Inu, Gấu Trúc Đỏ, Vịt Lá Sen, Cáo Tuyết, Ếch Mochi
+  - *Phương tiện (5):* Pixel Coupe, Tàu Cao Tốc, Xe Tay Ga Mint, Đĩa Bay UFO, Trực Thăng Mini
+  - *Nghề nghiệp (5):* Đầu Bếp Pixel, Phi Hành Gia, Bác Sĩ Tận Tâm, Lính Cứu Hỏa, Pháp Sư Code
+  - *Món ăn (5):* Bát Phở Nóng, Bánh Mì Giòn, Trà Sữa Trân Châu, Tô Mì Ramen, Sushi Cá Hồi
+  - *Hoạt hình (5):* Mèo Máy Xanh, Sóc Điện Vàng, Thuyền Trưởng Mũ Rơm, Ninja Làng Lá, Hiệp Sĩ Chibi
+  - *Cầu thủ bóng đá (5):* Tiền Đạo Số 10, Siêu Sao Số 7, Vũ Công Samba, Thủ Môn Số 1, Chiến Binh Sao Vàng
+  - *Thể thao (5):* Ngôi Sao Bóng Rổ, Cao Thủ Cầu Lông, Võ Sĩ Quyền Anh, Cậu Bé Trượt Ván, Kình Ngư Bơi Lội
+- **Hành vi điềm tĩnh (5–7 phút/chu kỳ):** Khi không có tác động, linh vật không chạy nhảy lung tung mà giữ 3 trạng thái tĩnh cố định (*Thư giãn*, *Hoạt động đặc trưng*, *Ngủ nghỉ*), mỗi hoạt động kéo dài liên tục 5–7 phút ở **14 FPS**.
+- **Multi-Pet & Nhân bản (Tối đa 3 linh vật):** Hỗ trợ nhân bản linh vật hiện tại hoặc chọn tối đa 3 linh vật bất kỳ cùng xuất hiện trên màn hình.
+- **Tương tác đồng bộ cùng chủ đề:** Khi có từ **2 linh vật cùng chủ đề trở lên** trên màn hình, chúng tự động quay sang đối đáp hội thoại theo chủ đề và tỏa hiệu ứng hạt riêng (hoặc kích hoạt ngay từ Kho Linh Vật / System Tray).
 
 ---
 
@@ -35,8 +36,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-## Mở rộng linh vật (V2+)
+## Mở rộng linh vật
 
-Kiến trúc sử dụng **Registry Pattern** tách biệt Engine khỏi dữ liệu linh vật:
-1. Tạo file mới trong `src/pets/` (ví dụ `src/pets/myPet.ts`) export object thỏa mãn `PetDefinition` (`src/pets/types.ts`).
+1. Tạo file mới trong `src/pets/` hoặc `src/pets/themes/` export `PetDefinition` (`src/pets/types.ts`).
 2. Đăng ký vào mảng `PET_REGISTRY` trong `src/pets/petRegistry.ts`.

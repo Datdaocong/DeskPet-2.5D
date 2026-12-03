@@ -125,12 +125,14 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
 
   const isDraggingRef = useRef(false);
   const dragMovedRef = useRef(false);
+  const cloningRef = useRef(false);
   const dragStartScreenRef = useRef({ x: 0, y: 0, t: 0 });
   const hoverOpenTimerRef = useRef<number | null>(null);
   const autoHideMenuTimerRef = useRef<number | null>(null);
   const hoveringPetRef = useRef(false);
   const hoveringMenuRef = useRef(false);
   const lastReportedPosRef = useRef({ x: 0, y: 0, t: 0 });
+  const lastSentPosRef = useRef({ x: Number.NaN, y: Number.NaN });
 
   const desktopRef = useRef<DesktopState>({
     cursorX: 0,
@@ -489,8 +491,16 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
       const sound = soundRef.current!;
       const m = metricsRef.current;
 
-      const pollInterval = isDraggingRef.current ? 16 : 160;
-      if (!pollingDesktopRef.current && now - lastDesktopPollRef.current >= pollInterval) {
+      const needsCursorPoll =
+        isDraggingRef.current ||
+        Boolean(petRef.current.idleBehaviors.pounceCursorAfterSec && machine.mode !== 'sleep');
+      const pollInterval = isDraggingRef.current ? 24 : 500;
+
+      if (
+        needsCursorPoll &&
+        !pollingDesktopRef.current &&
+        now - lastDesktopPollRef.current >= pollInterval
+      ) {
         pollingDesktopRef.current = true;
         lastDesktopPollRef.current = now;
         void getDesktopState()
@@ -517,7 +527,12 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
           dragMovedRef.current = true;
         }
         physics.updateDrag(ds.cursorX, ds.cursorY, dt);
-        void setWindowBounds(physics.x, physics.y);
+        const rx = Math.round(physics.x);
+        const ry = Math.round(physics.y);
+        if (rx !== lastSentPosRef.current.x || ry !== lastSentPosRef.current.y) {
+          lastSentPosRef.current = { x: rx, y: ry };
+          void setWindowBounds(physics.x, physics.y);
+        }
       }
 
       const out = machine.update(
@@ -533,9 +548,14 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
       if (!isDraggingRef.current) {
         const moved = physics.step(dt, out.patrolVx);
         if (moved) {
-          void setWindowBounds(physics.x, physics.y);
+          const rx = Math.round(physics.x);
+          const ry = Math.round(physics.y);
+          if (rx !== lastSentPosRef.current.x || ry !== lastSentPosRef.current.y) {
+            lastSentPosRef.current = { x: rx, y: ry };
+            void setWindowBounds(physics.x, physics.y);
+          }
           if (
-            now - lastReportedPosRef.current.t > 180 &&
+            now - lastReportedPosRef.current.t > 240 &&
             (Math.abs(physics.x - lastReportedPosRef.current.x) > 8 ||
               Math.abs(physics.y - lastReportedPosRef.current.y) > 8)
           ) {
@@ -657,7 +677,8 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
   };
 
   const handleCloneClick = async () => {
-    if (roster.length >= 3) return;
+    if (cloningRef.current || roster.length >= 3) return;
+    cloningRef.current = true;
     soundRef.current?.play('switch');
     try {
       const updated = await addOrClonePet(pet.id, pet.theme);
@@ -669,6 +690,8 @@ export const PetCanvas: React.FC<PetCanvasProps> = ({ slotId = 'main' }) => {
       }
     } catch {
       machineRef.current?.showSpeech('Đã đạt tối đa 3 linh vật!', 2.2);
+    } finally {
+      cloningRef.current = false;
     }
     scheduleMenuAutoHide();
   };

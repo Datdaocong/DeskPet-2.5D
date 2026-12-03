@@ -1,4 +1,10 @@
-import { CompiledAnimations, CompiledFrame, CompiledLayer, compilePetAnimations } from '../pets/spriteHelper';
+import {
+  CompiledAnimations,
+  CompiledFrame,
+  CompiledLayer,
+  compilePetAnimations,
+  compileSingleFrame,
+} from '../pets/spriteHelper';
 import { AnimationState, ParticleStyle, PetDefinition } from '../pets/types';
 
 interface Particle {
@@ -29,7 +35,93 @@ export interface RenderParams {
 }
 
 const MAX_PARTICLES = 28;
-const PREVIEW_CACHE = new WeakMap<PetDefinition, CompiledAnimations>();
+const BAKE_PAD = 6;
+const BAKE_SCALE = 2; // 2x crisp integer canvas per grid pixel for sub-pixel 2.5D steps & rim highlights
+
+const ANIMATION_CACHE = new WeakMap<PetDefinition, CompiledAnimations>();
+const FRAME_SPRITE_CACHE = new WeakMap<
+  CompiledFrame,
+  { pos?: HTMLCanvasElement; neg?: HTMLCanvasElement }
+>();
+const STATIC_PREVIEW_CACHE = new Map<string, HTMLCanvasElement>();
+
+function paintLayerToOffscreen(
+  ctx: CanvasRenderingContext2D,
+  layer: CompiledLayer,
+  gridSize: number,
+  facing: 1 | -1,
+): void {
+  const s = BAKE_SCALE;
+  const parallaxShift = layer.parallax * facing;
+  const ox = BAKE_PAD + layer.offsetX * facing + parallaxShift;
+  const oy = BAKE_PAD + layer.offsetY;
+
+  ctx.globalAlpha = layer.opacity;
+
+  if (layer.depth > 0) {
+    for (let step = layer.depth; step >= 1; step--) {
+      const dxStep = -facing * step * 0.65;
+      const dyStep = -step * 0.35;
+      for (let i = 0; i < layer.pixels.length; i++) {
+        const px = layer.pixels[i];
+        const gx = facing === 1 ? px.x : gridSize - 1 - px.x;
+        const rx = Math.round((gx + ox + dxStep) * s);
+        const ry = Math.round((px.y + oy + dyStep) * s);
+        ctx.fillStyle = px.darkColor;
+        ctx.fillRect(rx, ry, s, s);
+      }
+    }
+  }
+
+  for (let i = 0; i < layer.pixels.length; i++) {
+    const px = layer.pixels[i];
+    const gx = facing === 1 ? px.x : gridSize - 1 - px.x;
+    const rx = Math.round((gx + ox) * s);
+    const ry = Math.round((px.y + oy) * s);
+    ctx.fillStyle = px.color;
+    ctx.fillRect(rx, ry, s, s);
+
+    if (layer.rimLight && px.isTopEdge) {
+      ctx.fillStyle = px.rimColor;
+      ctx.fillRect(rx, ry, s, Math.max(1, Math.round(s * 0.45)));
+    }
+  }
+
+  ctx.globalAlpha = 1;
+}
+
+function getBakedFrameCanvas(
+  frame: CompiledFrame,
+  gridSize: number,
+  facing: 1 | -1,
+): HTMLCanvasElement {
+  let pair = FRAME_SPRITE_CACHE.get(frame);
+  if (!pair) {
+    pair = {};
+    FRAME_SPRITE_CACHE.set(frame, pair);
+  }
+  const existing = facing === 1 ? pair.pos : pair.neg;
+  if (existing) return existing;
+
+  const canvas = document.createElement('canvas');
+  const dim = (gridSize + BAKE_PAD * 2) * BAKE_SCALE;
+  canvas.width = dim;
+  canvas.height = dim;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < frame.layers.length; i++) {
+      paintLayerToOffscreen(ctx, frame.layers[i], gridSize, facing);
+    }
+  }
+
+  if (facing === 1) {
+    pair.pos = canvas;
+  } else {
+    pair.neg = canvas;
+  }
+  return canvas;
+}
 
 export class Pixel25DRenderer {
   private pet: PetDefinition | null = null;
@@ -46,7 +138,6 @@ export class Pixel25DRenderer {
   private prevFootX = 0;
   private prevFootY = 0;
 
-  // Fixed pre-allocated particle pool (0 allocations inside render)
   private readonly particles: Particle[] = Array.from({ length: MAX_PARTICLES }, () => ({
     active: false,
     x: 0,
@@ -63,10 +154,10 @@ export class Pixel25DRenderer {
   public setPet(pet: PetDefinition): void {
     if (this.pet?.id === pet.id) return;
     this.pet = pet;
-    let cached = PREVIEW_CACHE.get(pet);
+    let cached = ANIMATION_CACHE.get(pet);
     if (!cached) {
       cached = compilePetAnimations(pet);
-      PREVIEW_CACHE.set(pet, cached);
+      ANIMATION_CACHE.set(pet, cached);
     }
     this.compiled = cached;
     this.frameIndex = 0;
@@ -113,7 +204,6 @@ export class Pixel25DRenderer {
     pxSize: number,
   ): void {
     const dt = params.dt;
-    // Sleep Zzz
     if (params.animState === 'sleep') {
       this.particleAccum += dt * 0.9;
       if (this.particleAccum >= 1) {
@@ -129,7 +219,6 @@ export class Pixel25DRenderer {
       return;
     }
 
-    // ByteBot jet thrusters when airborne or grabbed
     if (
       pet.proceduralAccent === 'bytebot' &&
       (params.animState === 'grabbed' || params.animState === 'happy' || params.altitude > 6)
@@ -237,55 +326,6 @@ export class Pixel25DRenderer {
     ctx.globalAlpha = 0.36 * altFactor;
     ctx.fillRect(cx - Math.round(halfW * 0.72), cy - halfH, Math.round(halfW * 1.44), halfH * 2);
     ctx.fillRect(cx - halfW, cy - Math.round(halfH * 0.6), halfW * 2, Math.max(2, Math.round(halfH * 1.2)));
-    ctx.globalAlpha = 1;
-  }
-
-  private drawLayerPixels(
-    ctx: CanvasRenderingContext2D,
-    layer: CompiledLayer,
-    gridSize: number,
-    facing: 1 | -1,
-    pxSize: number,
-    bobY: number,
-  ): void {
-    const half = gridSize * 0.5;
-    const parallaxShift = layer.parallax * facing;
-    const ox = layer.offsetX * facing + parallaxShift;
-    const oy = layer.offsetY + bobY;
-
-    ctx.globalAlpha = layer.opacity;
-
-    if (layer.depth > 0) {
-      for (let step = layer.depth; step >= 1; step--) {
-        const dxStep = -facing * step * 0.65;
-        const dyStep = -step * 0.35;
-        for (let i = 0; i < layer.pixels.length; i++) {
-          const px = layer.pixels[i];
-          const gx = facing === 1 ? px.x : gridSize - 1 - px.x;
-          const rx = Math.round((gx - half + ox + dxStep) * pxSize);
-          const ry = Math.round((px.y - gridSize + oy + dyStep) * pxSize);
-          const rw = Math.ceil(pxSize);
-          ctx.fillStyle = px.darkColor;
-          ctx.fillRect(rx, ry, rw, rw);
-        }
-      }
-    }
-
-    const rw = Math.ceil(pxSize);
-    for (let i = 0; i < layer.pixels.length; i++) {
-      const px = layer.pixels[i];
-      const gx = facing === 1 ? px.x : gridSize - 1 - px.x;
-      const rx = Math.round((gx - half + ox) * pxSize);
-      const ry = Math.round((px.y - gridSize + oy) * pxSize);
-      ctx.fillStyle = px.color;
-      ctx.fillRect(rx, ry, rw, rw);
-
-      if (layer.rimLight && px.isTopEdge) {
-        ctx.fillStyle = px.rimColor;
-        ctx.fillRect(rx, ry, rw, Math.max(1, Math.round(pxSize * 0.45)));
-      }
-    }
-
     ctx.globalAlpha = 1;
   }
 
@@ -404,16 +444,12 @@ export class Pixel25DRenderer {
       this.drawProceduralAccents(ctx, pet, params, pxSize, totalBobY);
     }
 
-    for (let i = 0; i < currentFrame.layers.length; i++) {
-      this.drawLayerPixels(
-        ctx,
-        currentFrame.layers[i],
-        pet.gridSize,
-        params.facing,
-        pxSize,
-        totalBobY,
-      );
-    }
+    // Single drawImage call from offscreen 2.5D sprite cache
+    const baked = getBakedFrameCanvas(currentFrame, pet.gridSize, params.facing);
+    const totalSpan = (pet.gridSize + BAKE_PAD * 2) * pxSize;
+    const drawX = Math.round((-pet.gridSize * 0.5 - BAKE_PAD) * pxSize);
+    const drawY = Math.round((-pet.gridSize - BAKE_PAD + totalBobY) * pxSize);
+    ctx.drawImage(baked, drawX, drawY, Math.round(totalSpan), Math.round(totalSpan));
 
     if (pet.proceduralAccent === 'bytebot') {
       this.drawProceduralAccents(ctx, pet, params, pxSize, totalBobY);
@@ -433,19 +469,35 @@ export function renderPetStaticPreview(
   canvasHeight: number,
   petSizePx: number,
 ): void {
-  const renderer = new Pixel25DRenderer();
-  renderer.setPet(pet);
-  renderer.render(ctx, canvasWidth, canvasHeight, {
-    animState: 'idle',
-    facing: 1,
-    squashX: 1,
-    squashY: 1,
-    tiltRad: 0,
-    altitude: 0,
-    petSizePx,
-    footX: Math.round(canvasWidth * 0.5),
-    footY: Math.round(canvasHeight * 0.88),
-    timeSec: 0.4,
-    dt: 0,
-  });
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+  let baked = STATIC_PREVIEW_CACHE.get(pet.id);
+  if (!baked) {
+    const single = compileSingleFrame(pet, pet.animations.idle[0]);
+    baked = getBakedFrameCanvas(single, pet.gridSize, 1);
+    STATIC_PREVIEW_CACHE.set(pet.id, baked);
+  }
+
+  const pxSize = petSizePx / pet.gridSize;
+  const footX = Math.round(canvasWidth * 0.5);
+  const footY = Math.round(canvasHeight * 0.88);
+  const halfW = Math.round(petSizePx * 0.34);
+  const halfH = Math.max(2, Math.round(pxSize * 1.2));
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.34)';
+  ctx.fillRect(footX - halfW, footY - halfH, halfW * 2, halfH * 2);
+
+  // Inner molten core preview for EmberSlime
+  if (pet.proceduralAccent === 'emberslime') {
+    const rw = Math.ceil(pxSize);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(footX - rw * 2, footY - Math.round(13 * pxSize), rw * 4, rw * 3);
+  }
+
+  const totalSpan = Math.round((pet.gridSize + BAKE_PAD * 2) * pxSize);
+  const drawX = Math.round(footX + (-pet.gridSize * 0.5 - BAKE_PAD) * pxSize);
+  const drawY = Math.round(footY + (-pet.gridSize - BAKE_PAD) * pxSize);
+  ctx.drawImage(baked, drawX, drawY, totalSpan, totalSpan);
 }

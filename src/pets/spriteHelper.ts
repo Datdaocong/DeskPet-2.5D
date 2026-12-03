@@ -103,6 +103,19 @@ function isOpaqueCell(ch: string | undefined, palette: Readonly<Record<string, s
   return ch in palette;
 }
 
+function buildPaletteLookups(pet: PetDefinition): {
+  darkPalette: Record<string, string>;
+  rimPalette: Record<string, string>;
+} {
+  const darkPalette: Record<string, string> = {};
+  const rimPalette: Record<string, string> = {};
+  for (const [key, value] of Object.entries(pet.palette)) {
+    darkPalette[key] = pet.depthPaletteOverrides?.[key] ?? shadeColor(value, 0.72);
+    rimPalette[key] = pet.rimPaletteOverrides?.[key] ?? shadeColor(value, 1.32);
+  }
+  return { darkPalette, rimPalette };
+}
+
 export function compileLayer(
   spec: PixelLayerSpec,
   pet: PetDefinition,
@@ -144,14 +157,22 @@ export function compileLayer(
   };
 }
 
-export function compilePetAnimations(pet: PetDefinition): CompiledAnimations {
-  const darkPalette: Record<string, string> = {};
-  const rimPalette: Record<string, string> = {};
+export function compileSingleFrame(
+  pet: PetDefinition,
+  frame: AnimationFrameSpec,
+): CompiledFrame {
+  const { darkPalette, rimPalette } = buildPaletteLookups(pet);
+  return {
+    durationMs: frame.durationMs,
+    bobY: frame.bobY ?? 0,
+    scaleX: frame.scaleX ?? 1,
+    scaleY: frame.scaleY ?? 1,
+    layers: frame.layers.map((layer) => compileLayer(layer, pet, darkPalette, rimPalette)),
+  };
+}
 
-  for (const [key, value] of Object.entries(pet.palette)) {
-    darkPalette[key] = pet.depthPaletteOverrides?.[key] ?? shadeColor(value, 0.72);
-    rimPalette[key] = pet.rimPaletteOverrides?.[key] ?? shadeColor(value, 1.32);
-  }
+export function compilePetAnimations(pet: PetDefinition): CompiledAnimations {
+  const { darkPalette, rimPalette } = buildPaletteLookups(pet);
 
   const compileFrames = (rawFrames: readonly AnimationFrameSpec[]): readonly CompiledFrame[] =>
     rawFrames.map((frame) => ({

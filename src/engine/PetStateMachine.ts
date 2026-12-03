@@ -318,7 +318,7 @@ export class PetStateMachine {
           ? 'grabbed'
           : this.mode;
 
-    const targetFps = isCalm && physics.grounded && !menuOpen ? 14 : 30;
+    const targetFps = isCalm && physics.grounded && !menuOpen ? 10 : 30;
     const burstRequest = this.pendingBurst;
     this.pendingBurst = null;
 

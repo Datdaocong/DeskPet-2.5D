@@ -176,9 +176,11 @@ export const kuroNeko: PetDefinition = {
   id: 'kuroneko',
   name: 'KuroNeko',
   subtitle: 'Mèo Đen Đeo Tai Nghe',
+  theme: 'classic',
   badgeColor: '#e879f9',
   gridSize: 32,
   proceduralAccent: 'kuroneko',
+  activityNames: ['Chớp mắt thư giãn', 'Nghe nhạc Lo-fi', 'Cuộn tròn ngủ'],
   palette: {
     K: '#27272a',
     G: '#3f3f46',
@@ -207,6 +209,14 @@ export const kuroNeko: PetDefinition = {
       { durationMs: 900, layers: makeCatLayers(CAT_BODY_STAND, FACE_ALERT), bobY: 0 },
       { durationMs: 170, layers: makeCatLayers(CAT_BODY_STAND, FACE_BLINK), bobY: 0.15 },
       { durationMs: 850, layers: makeCatLayers(CAT_BODY_STAND, FACE_ALERT), bobY: 0 },
+    ],
+    focus: [
+      { durationMs: 420, layers: makeCatLayers(CAT_BODY_STAND, FACE_HAPPY), bobY: 0.25, scaleX: 1.02, scaleY: 0.98 },
+      { durationMs: 420, layers: makeCatLayers(CAT_BODY_STAND, FACE_HAPPY), bobY: -0.2, scaleX: 0.99, scaleY: 1.01 },
+    ],
+    interact: [
+      { durationMs: 220, layers: makeCatLayers(CAT_BODY_STAND, FACE_HAPPY), bobY: -0.5, scaleX: 1.04, scaleY: 0.96 },
+      { durationMs: 220, layers: makeCatLayers(CAT_BODY_STAND, FACE_ALERT), bobY: 0, scaleX: 0.98, scaleY: 1.02 },
     ],
     walk: [
       { durationMs: 160, layers: makeCatLayers(CAT_WALK_A, FACE_ALERT), bobY: -0.45, scaleX: 0.98, scaleY: 1.03 },

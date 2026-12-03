@@ -153,19 +153,26 @@ export function compilePetAnimations(pet: PetDefinition): CompiledAnimations {
     rimPalette[key] = pet.rimPaletteOverrides?.[key] ?? shadeColor(value, 1.32);
   }
 
-  const states: AnimationState[] = ['idle', 'walk', 'grabbed', 'happy', 'sleep', 'pounce'];
-  const compiled = {} as CompiledAnimations;
-
-  for (const state of states) {
-    const rawFrames: readonly AnimationFrameSpec[] = pet.animations[state];
-    compiled[state] = rawFrames.map((frame) => ({
+  const compileFrames = (rawFrames: readonly AnimationFrameSpec[]): readonly CompiledFrame[] =>
+    rawFrames.map((frame) => ({
       durationMs: frame.durationMs,
       bobY: frame.bobY ?? 0,
       scaleX: frame.scaleX ?? 1,
       scaleY: frame.scaleY ?? 1,
       layers: frame.layers.map((layer) => compileLayer(layer, pet, darkPalette, rimPalette)),
     }));
-  }
 
-  return compiled;
+  const idleCompiled = compileFrames(pet.animations.idle);
+  const happyCompiled = compileFrames(pet.animations.happy);
+
+  return {
+    idle: idleCompiled,
+    focus: pet.animations.focus ? compileFrames(pet.animations.focus) : idleCompiled,
+    walk: compileFrames(pet.animations.walk),
+    grabbed: compileFrames(pet.animations.grabbed),
+    happy: happyCompiled,
+    sleep: compileFrames(pet.animations.sleep),
+    pounce: compileFrames(pet.animations.pounce),
+    interact: pet.animations.interact ? compileFrames(pet.animations.interact) : happyCompiled,
+  };
 }

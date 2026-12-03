@@ -29,6 +29,7 @@ export interface RenderParams {
 }
 
 const MAX_PARTICLES = 28;
+const PREVIEW_CACHE = new WeakMap<PetDefinition, CompiledAnimations>();
 
 export class Pixel25DRenderer {
   private pet: PetDefinition | null = null;
@@ -62,7 +63,12 @@ export class Pixel25DRenderer {
   public setPet(pet: PetDefinition): void {
     if (this.pet?.id === pet.id) return;
     this.pet = pet;
-    this.compiled = compilePetAnimations(pet);
+    let cached = PREVIEW_CACHE.get(pet);
+    if (!cached) {
+      cached = compilePetAnimations(pet);
+      PREVIEW_CACHE.set(pet, cached);
+    }
+    this.compiled = cached;
     this.frameIndex = 0;
     this.frameTimerMs = 0;
     this.particleAccum = 0;
@@ -83,12 +89,17 @@ export class Pixel25DRenderer {
       const p = this.particles[i];
       if (p.active) continue;
       p.active = true;
-      p.x = cx + (Math.random() - 0.5) * 18;
+      p.x = cx + (Math.random() - 0.5) * 20;
       p.y = cy + (Math.random() - 0.5) * 10;
-      p.vx = (Math.random() - 0.5) * 46;
-      p.vy = style === 'jet' ? 50 + Math.random() * 40 : -(24 + Math.random() * 42);
+      p.vx = (Math.random() - 0.5) * 38;
+      p.vy =
+        style === 'jet'
+          ? 48 + Math.random() * 35
+          : style === 'steam'
+            ? -(16 + Math.random() * 20)
+            : -(22 + Math.random() * 34);
       p.life = 0;
-      p.maxLife = style === 'zzz' ? 1.5 : 0.65 + Math.random() * 0.45;
+      p.maxLife = style === 'zzz' || style === 'steam' ? 1.55 : 0.75 + Math.random() * 0.45;
       p.size = style === 'zzz' ? 4 : 3;
       p.color = colors[spawned % colors.length] ?? '#ffffff';
       p.style = style;
@@ -104,7 +115,7 @@ export class Pixel25DRenderer {
     const dt = params.dt;
     // Sleep Zzz
     if (params.animState === 'sleep') {
-      this.particleAccum += dt * 1.1;
+      this.particleAccum += dt * 0.9;
       if (this.particleAccum >= 1) {
         this.particleAccum -= 1;
         this.spawnBurst(
@@ -123,7 +134,7 @@ export class Pixel25DRenderer {
       pet.proceduralAccent === 'bytebot' &&
       (params.animState === 'grabbed' || params.animState === 'happy' || params.altitude > 6)
     ) {
-      this.particleAccum += dt * 14;
+      this.particleAccum += dt * 12;
       while (this.particleAccum >= 1) {
         this.particleAccum -= 1;
         this.spawnBurst(
@@ -141,16 +152,18 @@ export class Pixel25DRenderer {
     if (!profile) return;
 
     const rate =
-      params.animState === 'happy' || params.animState === 'grabbed'
-        ? profile.idleRate * 2.4
-        : profile.idleRate;
+      params.animState === 'happy' || params.animState === 'interact'
+        ? profile.idleRate * 1.8
+        : params.animState === 'focus'
+          ? profile.idleRate * 0.85
+          : profile.idleRate * 0.55;
 
     this.particleAccum += dt * rate;
     while (this.particleAccum >= 1) {
       this.particleAccum -= 1;
       this.spawnBurst(
         params.footX,
-        params.footY - params.petSizePx * 0.65,
+        params.footY - params.petSizePx * 0.72,
         profile.style,
         profile.colors,
         1,
@@ -171,22 +184,36 @@ export class Pixel25DRenderer {
 
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      if (p.style === 'zzz') {
-        p.x += Math.sin(p.life * 4) * 14 * dt;
+      if (p.style === 'zzz' || p.style === 'steam') {
+        p.x += Math.sin(p.life * 4) * 12 * dt;
       }
 
       const alpha = Math.max(0, 1 - p.life / p.maxLife);
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = p.style === 'steam' ? alpha * 0.55 : alpha;
       ctx.fillStyle = p.color;
 
       const rx = Math.round(p.x);
       const ry = Math.round(p.y);
 
       if (p.style === 'zzz') {
-        // Draw tiny crisp pixel 'Z'
         ctx.fillRect(rx, ry, stepPx * 3, stepPx);
         ctx.fillRect(rx + stepPx, ry + stepPx, stepPx, stepPx);
         ctx.fillRect(rx, ry + stepPx * 2, stepPx * 3, stepPx);
+      } else if (p.style === 'heart') {
+        const u = Math.max(1, Math.round(stepPx * 0.75));
+        ctx.fillRect(rx, ry, u, u);
+        ctx.fillRect(rx + u * 2, ry, u, u);
+        ctx.fillRect(rx, ry + u, u * 3, u);
+        ctx.fillRect(rx + u, ry + u * 2, u, u);
+      } else if (p.style === 'star') {
+        const u = Math.max(1, Math.round(stepPx * 0.75));
+        ctx.fillRect(rx + u, ry, u, u * 3);
+        ctx.fillRect(rx, ry + u, u * 3, u);
+      } else if (p.style === 'ball') {
+        const u = Math.max(2, Math.round(stepPx * 1.1));
+        ctx.fillRect(rx, ry, u * 2, u * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(rx + Math.round(u * 0.5), ry + Math.round(u * 0.5), u, u);
       } else {
         const s = Math.max(2, Math.round(p.size * (pxSize / 3)));
         ctx.fillRect(rx, ry, s, s);
@@ -208,7 +235,6 @@ export class Pixel25DRenderer {
 
     ctx.fillStyle = 'rgba(2, 6, 23, 1)';
     ctx.globalAlpha = 0.36 * altFactor;
-    // Pixelated stepped ellipse (3 bands for crisp 2.5D shadow)
     ctx.fillRect(cx - Math.round(halfW * 0.72), cy - halfH, Math.round(halfW * 1.44), halfH * 2);
     ctx.fillRect(cx - halfW, cy - Math.round(halfH * 0.6), halfW * 2, Math.max(2, Math.round(halfH * 1.2)));
     ctx.globalAlpha = 1;
@@ -229,7 +255,6 @@ export class Pixel25DRenderer {
 
     ctx.globalAlpha = layer.opacity;
 
-    // Pass 1: 2.5D Depth Extrusion (back-to-front)
     if (layer.depth > 0) {
       for (let step = layer.depth; step >= 1; step--) {
         const dxStep = -facing * step * 0.65;
@@ -246,7 +271,6 @@ export class Pixel25DRenderer {
       }
     }
 
-    // Pass 2: Main Front Surface
     const rw = Math.ceil(pxSize);
     for (let i = 0; i < layer.pixels.length; i++) {
       const px = layer.pixels[i];
@@ -256,7 +280,6 @@ export class Pixel25DRenderer {
       ctx.fillStyle = px.color;
       ctx.fillRect(rx, ry, rw, rw);
 
-      // Pass 3: Top-edge 2.5D Rim Highlight
       if (layer.rimLight && px.isTopEdge) {
         ctx.fillStyle = px.rimColor;
         ctx.fillRect(rx, ry, rw, Math.max(1, Math.round(pxSize * 0.45)));
@@ -278,8 +301,7 @@ export class Pixel25DRenderer {
     const rw = Math.ceil(pxSize);
 
     if (pet.proceduralAccent === 'bytebot') {
-      // Blinking cyan antenna beacon on top
-      const pulse = 0.5 + 0.5 * Math.sin(params.timeSec * 6.2);
+      const pulse = 0.5 + 0.5 * Math.sin(params.timeSec * 5.2);
       const gx = f === 1 ? 15 : 16;
       const rx = Math.round((gx - half) * pxSize);
       const ry = Math.round((2 - pet.gridSize + bobY) * pxSize);
@@ -288,29 +310,26 @@ export class Pixel25DRenderer {
       ctx.fillRect(rx - Math.round(pxSize * 0.4), ry - Math.round(pxSize * 0.4), rw * 2, rw);
       ctx.globalAlpha = 1;
     } else if (pet.proceduralAccent === 'kuroneko') {
-      // Animated 2.5D sin-wave pixel tail behind the cat
       const baseTailX = f === 1 ? 7 : 24;
       const baseTailY = 25 + bobY;
-      const speed = params.animState === 'happy' || params.animState === 'pounce' ? 11 : 4.2;
+      const speed = params.animState === 'happy' || params.animState === 'pounce' ? 10 : 3.5;
 
       for (let seg = 0; seg < 6; seg++) {
-        const wave = Math.sin(params.timeSec * speed - seg * 0.65) * (0.8 + seg * 0.25);
+        const wave = Math.sin(params.timeSec * speed - seg * 0.65) * (0.7 + seg * 0.22);
         const sx = baseTailX - f * seg;
         const sy = baseTailY - seg * 1.1 + wave;
         const rx = Math.round((sx - half) * pxSize);
         const ry = Math.round((sy - pet.gridSize) * pxSize);
 
-        // 2.5D depth shadow on tail
         ctx.fillStyle = '#09090b';
         ctx.fillRect(rx - f * Math.round(pxSize * 0.7), ry - Math.round(pxSize * 0.4), rw, rw);
         ctx.fillStyle = seg === 5 ? '#3f3f46' : '#18181b';
         ctx.fillRect(rx, ry, rw, rw);
       }
     } else if (pet.proceduralAccent === 'emberslime') {
-      // Glowing molten core with spring lag inside translucent slime
       const lagX = Math.max(-2.2, Math.min(2.2, this.coreLagX));
       const lagY = Math.max(-2.2, Math.min(2.2, this.coreLagY));
-      const pulse = Math.sin(params.timeSec * 5) * 0.35;
+      const pulse = Math.sin(params.timeSec * 4.5) * 0.35;
       const cx = Math.round((-2 + lagX) * pxSize);
       const cy = Math.round((-13 + bobY + lagY + pulse) * pxSize);
 
@@ -336,7 +355,6 @@ export class Pixel25DRenderer {
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
-    // Update frame animation state
     if (this.animState !== params.animState) {
       this.animState = params.animState;
       this.frameIndex = 0;
@@ -354,7 +372,6 @@ export class Pixel25DRenderer {
       currentFrame = frames[this.frameIndex];
     }
 
-    // Update inner core lag for EmberSlime
     const dxFoot = params.footX - this.prevFootX;
     const dyFoot = params.footY - this.prevFootY;
     this.prevFootX = params.footX;
@@ -367,17 +384,15 @@ export class Pixel25DRenderer {
     // Layer 0: Ground Shadow
     this.drawGroundShadow(ctx, params, pxSize);
 
-    // Subtle idle breathing bob
     const breathBob =
-      params.animState === 'idle'
-        ? Math.sin(params.timeSec * 3.2) * 0.35
+      params.animState === 'idle' || params.animState === 'focus'
+        ? Math.sin(params.timeSec * 2.8) * 0.3
         : 0;
     const totalBobY = currentFrame.bobY + breathBob;
 
     const totalScaleX = params.squashX * currentFrame.scaleX;
     const totalScaleY = params.squashY * currentFrame.scaleY;
 
-    // Transform around bottom-center pivot
     ctx.save();
     ctx.translate(Math.round(params.footX), Math.round(params.footY));
     if (Math.abs(params.tiltRad) > 0.004) {
@@ -385,12 +400,10 @@ export class Pixel25DRenderer {
     }
     ctx.scale(totalScaleX, totalScaleY);
 
-    // Draw procedural back elements (KuroNeko tail, EmberSlime inner core)
     if (pet.proceduralAccent === 'kuroneko' || pet.proceduralAccent === 'emberslime') {
       this.drawProceduralAccents(ctx, pet, params, pxSize, totalBobY);
     }
 
-    // Layers 1..3: Depth Extrusion -> Main Body -> Front Details & Rim Light
     for (let i = 0; i < currentFrame.layers.length; i++) {
       this.drawLayerPixels(
         ctx,
@@ -402,15 +415,37 @@ export class Pixel25DRenderer {
       );
     }
 
-    // Draw front procedural accents (ByteBot antenna beacon)
     if (pet.proceduralAccent === 'bytebot') {
       this.drawProceduralAccents(ctx, pet, params, pxSize, totalBobY);
     }
 
     ctx.restore();
 
-    // Ambient & active particles
     this.maybeEmitAmbientParticles(pet, params, pxSize);
     this.stepAndDrawParticles(ctx, params.dt, pxSize);
   }
+}
+
+export function renderPetStaticPreview(
+  ctx: CanvasRenderingContext2D,
+  pet: PetDefinition,
+  canvasWidth: number,
+  canvasHeight: number,
+  petSizePx: number,
+): void {
+  const renderer = new Pixel25DRenderer();
+  renderer.setPet(pet);
+  renderer.render(ctx, canvasWidth, canvasHeight, {
+    animState: 'idle',
+    facing: 1,
+    squashX: 1,
+    squashY: 1,
+    tiltRad: 0,
+    altitude: 0,
+    petSizePx,
+    footX: Math.round(canvasWidth * 0.5),
+    footY: Math.round(canvasHeight * 0.88),
+    timeSec: 0.4,
+    dt: 0,
+  });
 }

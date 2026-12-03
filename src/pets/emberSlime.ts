@@ -123,9 +123,11 @@ export const emberSlime: PetDefinition = {
   id: 'emberslime',
   name: 'EmberSlime',
   subtitle: 'Slime Lửa Khối Lập Phương',
+  theme: 'classic',
   badgeColor: '#fb923c',
   gridSize: 32,
   proceduralAccent: 'emberslime',
+  activityNames: ['Thở núng nính', 'Sưởi ấm lõi lửa', 'Ngủ gật'],
   palette: {
     O: 'rgba(249, 115, 22, 0.78)',
     L: 'rgba(251, 146, 60, 0.86)',
@@ -154,8 +156,16 @@ export const emberSlime: PetDefinition = {
   },
   animations: {
     idle: [
-      { durationMs: 480, layers: makeSlimeLayers(SLIME_CUBE_NORMAL, SLIME_EYES_NORMAL), bobY: 0, scaleX: 1, scaleY: 1 },
-      { durationMs: 420, layers: makeSlimeLayers(SLIME_CUBE_SQUASH, SLIME_EYES_SQUASH), bobY: 0.5, scaleX: 1.07, scaleY: 0.92 },
+      { durationMs: 560, layers: makeSlimeLayers(SLIME_CUBE_NORMAL, SLIME_EYES_NORMAL), bobY: 0, scaleX: 1, scaleY: 1 },
+      { durationMs: 520, layers: makeSlimeLayers(SLIME_CUBE_SQUASH, SLIME_EYES_SQUASH), bobY: 0.4, scaleX: 1.05, scaleY: 0.94 },
+    ],
+    focus: [
+      { durationMs: 420, layers: makeSlimeLayers(SLIME_CUBE_NORMAL, SLIME_EYES_HAPPY), bobY: 0, scaleX: 1.02, scaleY: 0.98 },
+      { durationMs: 420, layers: makeSlimeLayers(SLIME_CUBE_SQUASH, SLIME_EYES_HAPPY), bobY: 0.3, scaleX: 1.07, scaleY: 0.92 },
+    ],
+    interact: [
+      { durationMs: 220, layers: makeSlimeLayers(SLIME_CUBE_STRETCH, SLIME_EYES_HAPPY), bobY: -0.7, scaleX: 0.92, scaleY: 1.08 },
+      { durationMs: 220, layers: makeSlimeLayers(SLIME_CUBE_SQUASH, SLIME_EYES_HAPPY), bobY: 0.3, scaleX: 1.08, scaleY: 0.92 },
     ],
     walk: [
       { durationMs: 170, layers: makeSlimeLayers(SLIME_CUBE_STRETCH, SLIME_EYES_STRETCH), bobY: -1.1, scaleX: 0.88, scaleY: 1.15 },

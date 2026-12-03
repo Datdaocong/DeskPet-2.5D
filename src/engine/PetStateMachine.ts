@@ -1,15 +1,16 @@
-import { AnimationState, PetDefinition } from '../pets/types';
+import { AnimationState, ParticleStyle, PetDefinition } from '../pets/types';
 import { PhysicsEngine } from './PhysicsEngine';
 import { SoundSynth } from './SoundSynth';
 
 export type BehaviorMode =
   | 'idle'
-  | 'patrol'
+  | 'focus'
   | 'sleep'
   | 'grabbed'
   | 'falling'
   | 'happy'
-  | 'pounce';
+  | 'pounce'
+  | 'interact';
 
 export interface MachineTickOutput {
   mode: BehaviorMode;
@@ -17,18 +18,35 @@ export interface MachineTickOutput {
   patrolVx: number;
   targetFps: number;
   speechText: string | null;
+  burstRequest: {
+    style: ParticleStyle;
+    colors: readonly string[];
+    count: number;
+  } | null;
 }
+
+type CalmActivity = 'idle' | 'focus' | 'sleep';
+const CALM_ORDER: readonly CalmActivity[] = ['idle', 'focus', 'sleep'];
 
 export class PetStateMachine {
   public mode: BehaviorMode = 'idle';
+  private calmIndex = 0;
   private modeElapsedSec = 0;
-  private modeDurationSec = 5;
-  private idleSinceSec = 0;
+  private modeDurationSec = 340; // 5-7 min calm cycle
 
-  private patrolDir: 1 | -1 = 1;
-  private hopCooldownSec = 0;
+  // Buddy interaction state
+  private interactDir: 1 | -1 = 1;
+  private interactShouldApproach = false;
+  private interactTargetX = 0;
+  private pendingSpeechText: string | null = null;
+  private pendingSpeechDelaySec = 0;
+  private pendingBurst: {
+    style: ParticleStyle;
+    colors: readonly string[];
+    count: number;
+  } | null = null;
 
-  // Cursor stillness tracker for KuroNeko pounce
+  // Cursor stillness tracker for pounce-capable pets (e.g. KuroNeko)
   private lastCursorX = 0;
   private lastCursorY = 0;
   private cursorStillSec = 0;
@@ -45,33 +63,40 @@ export class PetStateMachine {
     return lines[idx];
   }
 
+  private rollCalmDuration(pet: PetDefinition): number {
+    const min = pet.idleBehaviors.cycleMinSec ?? 300; // 5 minutes
+    const max = pet.idleBehaviors.cycleMaxSec ?? 420; // 7 minutes
+    return min + Math.random() * Math.max(10, max - min);
+  }
+
   public showSpeech(text: string, durationSec = 2.8): void {
     this.currentSpeech = text;
     this.speechTimerSec = durationSec;
   }
 
   public resetForPet(pet: PetDefinition): void {
+    this.calmIndex = 0;
     this.mode = 'idle';
     this.modeElapsedSec = 0;
-    this.modeDurationSec = 4 + Math.random() * 4;
-    this.idleSinceSec = 0;
+    this.modeDurationSec = this.rollCalmDuration(pet);
     this.cursorStillSec = 0;
-    this.pounceCooldownSec = 2;
+    this.pounceCooldownSec = 4;
+    this.pendingSpeechText = null;
+    this.pendingSpeechDelaySec = 0;
+    this.pendingBurst = null;
     this.showSpeech(this.pickLine(pet.voiceLines), 2.5);
   }
 
   public onGrab(): void {
     this.mode = 'grabbed';
     this.modeElapsedSec = 0;
-    this.idleSinceSec = 0;
+    this.pendingSpeechText = null;
   }
 
   public onRelease(physics: PhysicsEngine): void {
-    this.idleSinceSec = 0;
     if (physics.grounded) {
-      this.mode = 'idle';
+      this.mode = CALM_ORDER[this.calmIndex];
       this.modeElapsedSec = 0;
-      this.modeDurationSec = 3.5;
     } else {
       this.mode = 'falling';
       this.modeElapsedSec = 0;
@@ -82,18 +107,62 @@ export class PetStateMachine {
     this.mode = 'happy';
     this.modeElapsedSec = 0;
     this.modeDurationSec = 1.9;
-    this.idleSinceSec = 0;
+    this.pendingSpeechText = null;
 
     if (physics.grounded) {
-      physics.jump(-420, (Math.random() > 0.5 ? 1 : -1) * 65);
+      physics.jump(-340, 0);
       sound.play('poke');
     } else {
-      physics.impulseSquash(1.2, 0.82);
+      physics.impulseSquash(1.18, 0.84);
       sound.play('poke');
     }
 
     const pool = pet.pokeLines && pet.pokeLines.length > 0 ? pet.pokeLines : pet.voiceLines;
     this.showSpeech(this.pickLine(pool), 2.8);
+  }
+
+  public startBuddyInteraction(
+    targetCenterX: number,
+    myCenterX: number,
+    speechLine: string,
+    delaySpeechMs: number,
+    particleStyle: ParticleStyle,
+    particleColors: readonly string[],
+    physics: PhysicsEngine,
+  ): void {
+    if (this.mode === 'grabbed' || this.mode === 'falling') return;
+
+    this.mode = 'interact';
+    this.modeElapsedSec = 0;
+    this.modeDurationSec = 3.8;
+
+    const dx = targetCenterX - myCenterX;
+    this.interactDir = dx >= 0 ? 1 : -1;
+    physics.facing = this.interactDir;
+
+    // Only walk gently closer if far apart (> 190px), stop cleanly around 110px gap
+    const dist = Math.abs(dx);
+    if (dist > 190) {
+      this.interactShouldApproach = true;
+      this.interactTargetX = targetCenterX - this.interactDir * 110;
+    } else {
+      this.interactShouldApproach = false;
+    }
+
+    this.pendingBurst = {
+      style: particleStyle,
+      colors: particleColors,
+      count: 6,
+    };
+
+    if (delaySpeechMs <= 40) {
+      this.pendingSpeechText = null;
+      this.showSpeech(speechLine, 3.0);
+      physics.impulseSquash(1.12, 0.9);
+    } else {
+      this.pendingSpeechText = speechLine;
+      this.pendingSpeechDelaySec = delaySpeechMs / 1000;
+    }
   }
 
   private triggerPounce(
@@ -104,18 +173,17 @@ export class PetStateMachine {
   ): void {
     this.mode = 'pounce';
     this.modeElapsedSec = 0;
-    this.modeDurationSec = 1.4;
-    this.idleSinceSec = 0;
+    this.modeDurationSec = 1.5;
     this.cursorStillSec = 0;
-    this.pounceCooldownSec = 14;
+    this.pounceCooldownSec = 18;
 
     const petCenterX = physics.x + physics.windowWidth * 0.5;
     const dx = cursorX - petCenterX;
     const dir: 1 | -1 = dx >= 0 ? 1 : -1;
     physics.facing = dir;
 
-    const vx = Math.max(-360, Math.min(360, dx * 1.45));
-    physics.jump(-380, vx);
+    const vx = Math.max(-320, Math.min(320, dx * 1.35));
+    physics.jump(-340, vx);
     sound.play('pounce');
 
     const lines = pet.pounceLines && pet.pounceLines.length > 0 ? pet.pounceLines : pet.voiceLines;
@@ -139,15 +207,24 @@ export class PetStateMachine {
       }
     }
 
+    if (this.pendingSpeechText !== null) {
+      this.pendingSpeechDelaySec -= dt;
+      if (this.pendingSpeechDelaySec <= 0) {
+        this.showSpeech(this.pendingSpeechText, 3.0);
+        this.pendingSpeechText = null;
+        physics.impulseSquash(1.12, 0.9);
+      }
+    }
+
     if (this.pounceCooldownSec > 0) {
       this.pounceCooldownSec = Math.max(0, this.pounceCooldownSec - dt);
     }
 
     this.modeElapsedSec += dt;
 
-    // Track cursor stillness for pounce-capable pets (e.g. KuroNeko)
+    // Optional cursor pounce (e.g. KuroNeko) only when awake & still
     const pounceAfter = pet.idleBehaviors.pounceCursorAfterSec;
-    if (pounceAfter && (this.mode === 'idle' || this.mode === 'patrol')) {
+    if (pounceAfter && (this.mode === 'idle' || this.mode === 'focus')) {
       const moved = Math.hypot(cursorX - this.lastCursorX, cursorY - this.lastCursorY);
       if (moved < 12) {
         this.cursorStillSec += dt;
@@ -161,7 +238,7 @@ export class PetStateMachine {
         const petCenterX = physics.x + physics.windowWidth * 0.5;
         const petCenterY = physics.y + physics.windowHeight - physics.windowWidth * 0.3;
         const dist = Math.hypot(cursorX - petCenterX, cursorY - petCenterY);
-        const radius = pet.idleBehaviors.pounceRadiusPx ?? 280;
+        const radius = pet.idleBehaviors.pounceRadiusPx ?? 260;
         if (dist <= radius) {
           this.triggerPounce(pet, physics, sound, cursorX);
         }
@@ -173,6 +250,7 @@ export class PetStateMachine {
     }
 
     let patrolVx = 0;
+    const isCalm = this.mode === 'idle' || this.mode === 'focus' || this.mode === 'sleep';
 
     switch (this.mode) {
       case 'grabbed': {
@@ -180,83 +258,51 @@ export class PetStateMachine {
       }
       case 'falling': {
         if (physics.grounded) {
-          this.mode = 'idle';
+          this.mode = CALM_ORDER[this.calmIndex];
           this.modeElapsedSec = 0;
-          this.modeDurationSec = 4 + Math.random() * 4;
+          this.modeDurationSec = this.rollCalmDuration(pet);
         }
         break;
       }
       case 'happy':
       case 'pounce': {
         if (this.modeElapsedSec >= this.modeDurationSec && physics.grounded) {
-          this.mode = 'idle';
+          this.mode = CALM_ORDER[this.calmIndex];
           this.modeElapsedSec = 0;
-          this.modeDurationSec = 4 + Math.random() * 4;
+          this.modeDurationSec = this.rollCalmDuration(pet);
         }
         break;
       }
-      case 'sleep': {
-        // Wake up occasionally or stay cozy sleeping
-        if (this.modeElapsedSec > 18 + Math.random() * 10) {
-          this.mode = 'idle';
-          this.modeElapsedSec = 0;
-          this.modeDurationSec = 5;
-          this.idleSinceSec = 0;
-        }
-        break;
-      }
-      case 'patrol': {
-        this.idleSinceSec += dt;
-        const minX = physics.getMinX() + 6;
-        const maxX = physics.getMaxX() - 6;
-
-        if (physics.x <= minX) {
-          this.patrolDir = 1;
-        } else if (physics.x >= maxX) {
-          this.patrolDir = -1;
-        }
-
-        if (pet.idleBehaviors.hopPatrol) {
-          this.hopCooldownSec -= dt;
-          if (physics.grounded && this.hopCooldownSec <= 0) {
-            physics.jump(-250, this.patrolDir * pet.idleBehaviors.patrolSpeed * 1.45);
-            this.hopCooldownSec = 0.62;
-          }
-        } else {
-          patrolVx = this.patrolDir * pet.idleBehaviors.patrolSpeed;
-        }
-
-        if (this.modeElapsedSec >= this.modeDurationSec && physics.grounded) {
-          this.mode = 'idle';
-          this.modeElapsedSec = 0;
-          this.modeDurationSec = 4 + Math.random() * 5;
-        }
-        break;
-      }
-      case 'idle': {
-        this.idleSinceSec += dt;
-        if (this.idleSinceSec >= pet.idleBehaviors.sleepAfterSec) {
-          this.mode = 'sleep';
-          this.modeElapsedSec = 0;
-          this.showSpeech('Zzz...', 2.2);
-        } else if (
-          pet.idleBehaviors.canPatrol &&
-          this.modeElapsedSec >= this.modeDurationSec &&
-          physics.grounded
-        ) {
-          // 70% patrol, 30% speak a subtle tip and keep chilling
-          if (Math.random() < 0.7) {
-            this.mode = 'patrol';
-            this.patrolDir = Math.random() > 0.5 ? 1 : -1;
-            this.modeElapsedSec = 0;
-            this.modeDurationSec = 3.5 + Math.random() * 4.5;
-            this.hopCooldownSec = 0.05;
+      case 'interact': {
+        if (this.interactShouldApproach && physics.grounded) {
+          const myCenterX = physics.x + physics.windowWidth * 0.5;
+          const remaining = this.interactTargetX - myCenterX;
+          if (Math.abs(remaining) > 16) {
+            patrolVx = (remaining >= 0 ? 1 : -1) * Math.min(54, Math.max(32, pet.idleBehaviors.patrolSpeed));
           } else {
-            this.modeElapsedSec = 0;
-            this.modeDurationSec = 4.5 + Math.random() * 4;
-            if (Math.random() < 0.55) {
-              this.showSpeech(this.pickLine(pet.voiceLines), 2.7);
-            }
+            this.interactShouldApproach = false;
+            physics.facing = this.interactDir;
+          }
+        }
+        if (this.modeElapsedSec >= this.modeDurationSec && physics.grounded) {
+          this.interactShouldApproach = false;
+          this.mode = CALM_ORDER[this.calmIndex];
+          this.modeElapsedSec = 0;
+          this.modeDurationSec = this.rollCalmDuration(pet);
+        }
+        break;
+      }
+      case 'idle':
+      case 'focus':
+      case 'sleep': {
+        // Calmly hold the current fixed activity for 5-7 minutes, then switch
+        if (this.modeElapsedSec >= this.modeDurationSec && physics.grounded) {
+          this.calmIndex = (this.calmIndex + 1) % CALM_ORDER.length;
+          this.mode = CALM_ORDER[this.calmIndex];
+          this.modeElapsedSec = 0;
+          this.modeDurationSec = this.rollCalmDuration(pet);
+          if (this.mode === 'sleep') {
+            this.showSpeech('Zzz...', 2.0);
           }
         }
         break;
@@ -264,14 +310,17 @@ export class PetStateMachine {
     }
 
     const animState: AnimationState =
-      this.mode === 'patrol'
-        ? 'walk'
+      this.mode === 'interact'
+        ? patrolVx !== 0
+          ? 'walk'
+          : 'interact'
         : this.mode === 'falling'
           ? 'grabbed'
           : this.mode;
 
-    const isLowPower = (this.mode === 'idle' || this.mode === 'sleep') && physics.grounded && !menuOpen;
-    const targetFps = isLowPower ? 14 : 30;
+    const targetFps = isCalm && physics.grounded && !menuOpen ? 14 : 30;
+    const burstRequest = this.pendingBurst;
+    this.pendingBurst = null;
 
     return {
       mode: this.mode,
@@ -279,6 +328,7 @@ export class PetStateMachine {
       patrolVx,
       targetFps,
       speechText: this.currentSpeech,
+      burstRequest,
     };
   }
 }

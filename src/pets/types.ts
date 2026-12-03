@@ -1,14 +1,35 @@
+export type PetThemeId =
+  | 'classic'
+  | 'animals'
+  | 'vehicles'
+  | 'professions'
+  | 'food'
+  | 'cartoon'
+  | 'football'
+  | 'sports';
+
 export type AnimationState =
   | 'idle'
+  | 'focus'
   | 'walk'
   | 'grabbed'
   | 'happy'
   | 'sleep'
-  | 'pounce';
+  | 'pounce'
+  | 'interact';
 
 export type PetProceduralAccent = 'bytebot' | 'kuroneko' | 'emberslime' | 'none';
 
-export type ParticleStyle = 'spark' | 'jet' | 'note' | 'zzz' | 'droplet';
+export type ParticleStyle =
+  | 'spark'
+  | 'jet'
+  | 'note'
+  | 'zzz'
+  | 'droplet'
+  | 'heart'
+  | 'star'
+  | 'steam'
+  | 'ball';
 
 export interface PixelLayerSpec {
   /** Pixel matrix of length gridSize, each row length gridSize; '.' or ' ' is transparent */
@@ -17,7 +38,7 @@ export interface PixelLayerSpec {
   depth?: number;
   /** Horizontal parallax shift in pixel units when facing left/right */
   parallax?: number;
-  /** Layer alpha 0..1 (e.g. 0.78 for translucent slime shell) */
+  /** Layer alpha 0..1 */
   opacity?: number;
   /** Whether to apply automatic top-edge rim highlight */
   rimLight?: boolean;
@@ -38,13 +59,16 @@ export interface AnimationFrameSpec {
 
 export interface IdleBehaviorConfig {
   canPatrol: boolean;
-  /** Horizontal patrol speed in logical px/s */
+  /** Horizontal patrol/approach speed in logical px/s */
   patrolSpeed: number;
-  /** If true, pet hops rhythmically while patrolling (e.g. EmberSlime) */
+  /** If true, pet hops gently when moving */
   hopPatrol?: boolean;
   /** Seconds without interaction before falling asleep */
   sleepAfterSec: number;
-  /** Optional: seconds cursor must stay still near pet before pouncing (e.g. KuroNeko) */
+  /** Min/max duration in seconds for each calm autonomous activity (default 300-420s = 5-7 min) */
+  cycleMinSec?: number;
+  cycleMaxSec?: number;
+  /** Optional: seconds cursor must stay still near pet before pouncing */
   pounceCursorAfterSec?: number;
   /** Optional: detection radius in logical px for cursor pounce */
   pounceRadiusPx?: number;
@@ -57,17 +81,30 @@ export interface ParticleProfile {
   idleRate: number;
 }
 
+export type PetAnimations = {
+  idle: readonly AnimationFrameSpec[];
+  focus?: readonly AnimationFrameSpec[];
+  walk: readonly AnimationFrameSpec[];
+  grabbed: readonly AnimationFrameSpec[];
+  happy: readonly AnimationFrameSpec[];
+  sleep: readonly AnimationFrameSpec[];
+  pounce: readonly AnimationFrameSpec[];
+  interact?: readonly AnimationFrameSpec[];
+};
+
 export interface PetDefinition {
   id: string;
   name: string;
   subtitle: string;
+  theme: PetThemeId;
   badgeColor: string;
   gridSize: number;
   palette: Readonly<Record<string, string>>;
   depthPaletteOverrides?: Readonly<Record<string, string>>;
   rimPaletteOverrides?: Readonly<Record<string, string>>;
-  animations: Readonly<Record<AnimationState, readonly AnimationFrameSpec[]>>;
+  animations: PetAnimations;
   idleBehaviors: IdleBehaviorConfig;
+  activityNames?: readonly [string, string, string];
   particleProfile?: ParticleProfile;
   voiceLines: readonly string[];
   pokeLines?: readonly string[];

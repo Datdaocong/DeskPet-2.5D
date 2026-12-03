@@ -205,9 +205,11 @@ export const byteBot: PetDefinition = {
   id: 'bytebot',
   name: 'ByteBot',
   subtitle: 'Robot AI Lập trình viên',
+  theme: 'classic',
   badgeColor: '#22d3ee',
   gridSize: 32,
   proceduralAccent: 'bytebot',
+  activityNames: ['Chế độ chờ LED', 'Gõ phím debug', 'Chế độ ngủ'],
   palette: {
     S: '#cbd5e1',
     M: '#94a3b8',
@@ -231,11 +233,17 @@ export const byteBot: PetDefinition = {
   },
   animations: {
     idle: [
-      { durationMs: 750, layers: makeLayers(FACE_HAPPY_IDLE, LEGS_STAND), bobY: 0 },
-      { durationMs: 180, layers: makeLayers(FACE_BLINK, LEGS_STAND), bobY: 0.2 },
-      { durationMs: 700, layers: makeLayers(FACE_HAPPY_IDLE, LEGS_STAND), bobY: 0 },
-      { durationMs: 420, layers: makeLayers(FACE_TYPING_KEYBOARD, LEGS_STAND), bobY: 0.3 },
+      { durationMs: 950, layers: makeLayers(FACE_HAPPY_IDLE, LEGS_STAND), bobY: 0 },
+      { durationMs: 170, layers: makeLayers(FACE_BLINK, LEGS_STAND), bobY: 0.15 },
+      { durationMs: 900, layers: makeLayers(FACE_HAPPY_IDLE, LEGS_STAND), bobY: 0 },
+    ],
+    focus: [
+      { durationMs: 420, layers: makeLayers(FACE_TYPING_KEYBOARD, LEGS_STAND), bobY: 0.25 },
       { durationMs: 420, layers: makeLayers(FACE_TYPING_KEYBOARD, LEGS_STAND), bobY: 0 },
+    ],
+    interact: [
+      { durationMs: 220, layers: makeLayers(FACE_SUPER_HAPPY, LEGS_STAND), bobY: -0.6, scaleX: 1.04, scaleY: 0.96 },
+      { durationMs: 220, layers: makeLayers(FACE_HAPPY_IDLE, LEGS_STAND), bobY: 0, scaleX: 0.98, scaleY: 1.02 },
     ],
     walk: [
       { durationMs: 180, layers: makeLayers(FACE_WALK, LEGS_WALK_A), bobY: -0.5, scaleX: 0.98, scaleY: 1.03 },
